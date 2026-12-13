@@ -635,31 +635,46 @@ class TestECGModelsAndPipeline(unittest.TestCase):
         import app as exp_app  # noqa: E402
 
         html = (exp_dir / "index.html").read_text(encoding="utf-8")
-        # Top half: traditional sliding-window Heartbeat CBM with slider + live concepts
-        for marker in ('id="part-traditional-cbm"', 'id="window-slider"', 'id="slider-concept-strip"', 'id="pipeline-section"'):
+        # Top Part I (Primary Storyline): Dense Soft-Segmentation + NeuroKit2 vs. Learned CBM/CEM
+        for marker in (
+            'id="part-dense-seg"', 'id="act-segment"', 'id="dense-seg-section"',
+            'id="act-nk2"', 'id="nk2-audit-table"', 'id="seg-show-nk2"',
+            'id="figures-section"', 'id="seg-figures-gallery"', 'id="figure-lightbox"',
+        ):
             self.assertIn(marker, html)
-        # Bottom half: per-timestamp segmentation CBM/CEM + visualization figures gallery & lightbox
-        for marker in ('id="part-dense-seg"', 'id="act-segment"', 'id="dense-seg-section"', 'id="figures-section"', 'id="seg-figures-gallery"', 'id="figure-lightbox"'):
+        # Bottom Part II (Secondary Comparison Baseline): Sliding-window Heartbeat CBM/Heatmap
+        for marker in ('id="part-traditional-cbm"', 'id="signal-section"', 'id="window-slider"', 'id="slider-concept-strip"', 'id="pipeline-section"'):
             self.assertIn(marker, html)
-        self.assertLess(html.index('id="part-traditional-cbm"'), html.index('id="part-dense-seg"'))
-        self.assertLess(html.index('id="window-slider"'), html.index('id="part-dense-seg"'))
-        self.assertLess(html.index('id="part-dense-seg"'), html.index('id="seg-figures-gallery"'))
+        self.assertLess(html.index('id="part-dense-seg"'), html.index('id="act-nk2"'))
+        self.assertLess(html.index('id="act-nk2"'), html.index('id="part-traditional-cbm"'))
+        self.assertLess(html.index('id="act-segment"'), html.index('id="window-slider"'))
 
-        # Verify FastAPI mounts /assets and all referenced figure images exist
+        # Verify GET /nk2-audits serves both fold-10 audits cleanly
+        nk2_res = exp_app.get_nk2_audits()
+        self.assertTrue(nk2_res["available"])
+        self.assertIn("nk2_failure_audit", nk2_res)
+        self.assertIn("ptbxl_noisy_audit", nk2_res)
+
+        # Verify FastAPI mounts /assets and all 8 figure images (including NK2/noisy audits) exist
         mount_paths = {getattr(r, "path", "") for r in exp_app.app.routes}
         self.assertIn("/assets", mount_paths)
         asset_srcs = re.findall(r'src="/assets/([^"]+)"', html)
-        self.assertGreaterEqual(len(asset_srcs), 4)
+        self.assertGreaterEqual(len(asset_srcs), 8)
+        self.assertIn("nk2_failure_cases.png", asset_srcs)
+        self.assertIn("ptbxl_noisy_comparison.png", asset_srcs)
         for fname in asset_srcs:
             self.assertTrue((REPO_ROOT / "assets" / fname).is_file(), f"Missing asset {fname}")
 
-        # Verify static Vercel HTML rewrites /assets/ -> ./assets/ and bundles all images
+        # Verify static Vercel HTML rewrites /assets/ -> ./assets/, bundles all 8 images + nk2_audits.json
         v_html = (exp_dir / "vercel" / "index.html").read_text(encoding="utf-8")
         self.assertNotIn('src="/assets/', v_html)
         v_srcs = re.findall(r'src="\./assets/([^"]+)"', v_html)
         self.assertEqual(set(v_srcs), set(asset_srcs))
         for fname in v_srcs:
             self.assertTrue((exp_dir / "vercel" / "assets" / fname).is_file(), f"Missing vercel asset {fname}")
+        self.assertTrue((exp_dir / "vercel" / "data" / "nk2_audits.json").is_file())
+        self.assertTrue((exp_dir / "vercel" / "data" / "records" / "ptbxl_3582.json").is_file())
+        self.assertTrue((exp_dir / "vercel" / "data" / "records" / "ptbxl_8263.json").is_file())
 
     def test_dense_concept_simplex_and_mutual_exclusivity_constraints(self) -> None:
         from dense_seg import (

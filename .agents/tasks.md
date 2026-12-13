@@ -1,6 +1,6 @@
 # Tasks: ECG Heartbeat CBM, CEM & Per-Timestamp Soft-Segmentation
 
-- **Spec**: [`spec.md`](spec.md) (`v0.6`)
+- **Spec**: [`spec.md`](spec.md) (`v0.7`)
 - **Evidence**: [`evidence.md`](evidence.md)
 - **Rules**: [`AGENTS.md`](AGENTS.md)
 - **Updated**: `2026-12-13`
@@ -25,6 +25,7 @@
 | `T14` | Audit unclean / noisy PTB-XL quality tiers (`0_clean`..`3_severe_error`) vs. NeuroKit2 | `done` | `T12` |
 | `T15` | Update & execute `cbm_inference.ipynb` to align with `v0.6` Segmentation-first suite | `done` | `T11`, `T13`, `T14` |
 | `T16` | Fix first-pass revision bugs (`#1`–`#10`) and run second-pass Codex audit | `done` | `T15` |
+| `T17` | Realign Explorer UI/API/Vercel to Segmentation-first & NeuroKit2 vs. CBM/CEM storyline | `done` | `T16` |
 
 ---
 
@@ -138,6 +139,13 @@
 - **Depends on**: `T15`
 - **Files**: `src/dense_seg.py`, `explorer/app.py`, `explorer/static/main.js`, `explorer/build_vercel.py`, `experiments/eval_external_georgia.py`, `experiments/plot_external_georgia.py`, `experiments/audit_nk2_failures.py`, `experiments/audit_ptbxl_noisy.py`, `experiments/results/nk2_failure_audit.json`, `experiments/results/ptbxl_noisy_audit.json`, `assets/nk2_failure_cases.png`, `assets/ptbxl_noisy_comparison.png`, `tests/test_pipeline.py`, `explorer/vercel/`, `cbm_inference.ipynb`, `README.md`, `.agents/tasks.md`, `.agents/evidence.md`
 - **Done when**: All bugs `#1`–`#10` are fixed with unit tests, audits + Vercel bundle + `cbm_inference.ipynb` are regenerated cleanly, second-pass Codex review checks pass (RFC-8259 JSON, resource cleanup, cross-file consistency, full `tests/test_pipeline.py` green), and results are recorded in `evidence.md`.
+- **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
+
+## T17: Realign Explorer UI/API/Vercel to Segmentation-first & NeuroKit2 vs. CBM/CEM storyline
+- **Status**: `done`
+- **Depends on**: `T16`
+- **Files**: `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`, `explorer/app.py`, `explorer/build_vercel.py`, `explorer/index.html`, `explorer/static/style.css`, `explorer/static/main.js`, `explorer/vercel/`, `tests/test_pipeline.py`, `README.md`
+- **Done when**: Explorer Part I (Top) leads with Dense Soft-Segmentation (`100 Hz`), Pathology interventions, and dedicated `Why Learned 12-Lead CBM/CEM Beats NeuroKit2` comparison (`GET /nk2-audits`, live `#seg-show-nk2` DWT peak/failure overlay, failure showcases `#3582, #18916, #8263, #38`, and 8-figure gallery), Part II (Bottom) presents the Sliding-Window Heatmap (`500 Hz`) as the secondary comparison baseline, `explorer/vercel/` is rebuilt with parity OK, `README.md` Section 4 is synced, and `tests/test_pipeline.py` passes cleanly (`AC-6`, `AC-7`).
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
 
 ---

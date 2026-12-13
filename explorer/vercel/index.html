@@ -14,7 +14,10 @@
   <link rel="preload" href="./data/manifest.json" as="fetch" crossorigin="anonymous" />
   <link rel="preload" href="./data/records/ptbxl_9.json" as="fetch" crossorigin="anonymous" />
   <link rel="stylesheet" href="./static/style.css" />
-  <script defer src="https://cdn.vercel-insights.com/v1/script.js"></script>
+  <script>
+    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+  </script>
+  <script defer src="/_vercel/insights/script.js"></script>
 </head>
 
 <body>
@@ -24,13 +27,14 @@
         <span class="brand-thin">ECG Heartbeat</span> <span class="brand-bold">CBM &amp; CEM</span>
       </a>
       <nav class="primary-nav" aria-label="Story acts">
-        <a class="nav-link active" href="#signal-section" data-act="signal-section">01 Slider CBM</a>
-        <a class="nav-link" href="#pipeline-section" data-act="pipeline-section">02 Concepts</a>
-        <span class="nav-sep" aria-hidden="true"></span>
-        <a class="nav-link" href="#act-segment" data-act="act-segment">03 Dense Seg</a>
-        <a class="nav-link" href="#dense-seg-section" data-act="dense-seg-section">04 Pathology</a>
+        <a class="nav-link active" href="#act-segment" data-act="act-segment">01 Dense Seg</a>
+        <a class="nav-link" href="#dense-seg-section" data-act="dense-seg-section">02 Pathology</a>
+        <a class="nav-link" href="#act-nk2" data-act="act-nk2">03 vs. NeuroKit2</a>
+        <a class="nav-link" href="#act-external" data-act="act-external">04 Georgia OOD</a>
         <a class="nav-link" href="#figures-section" data-act="figures-section">05 Figures</a>
         <a class="nav-link" href="#benchmark-section" data-act="benchmark-section">06 Benchmarks</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a class="nav-link" href="#signal-section" data-act="signal-section">07 Window Baseline</a>
       </nav>
       <div id="device-badge" class="badge"><span class="spinner" aria-hidden="true"></span> Loading…</div>
     </div>
@@ -40,52 +44,58 @@
   <main id="top" class="page-wrap">
     <!-- ── Act 0: Hero Thesis, Guided Clinical Case Presets & Drawer ─────── -->
     <section class="masthead">
-      <div class="masthead-subtitle">Interpretable 12-Lead ECG Story · PTB-XL &amp; Georgia 12-Lead (OOD)</div>
+      <div class="masthead-subtitle">Segmentation-First Interpretable 12-Lead ECG Story · PTB-XL &amp; Georgia 12-Lead (OOD)</div>
       <h1 class="masthead-title">
-        <span class="name-light">Can a Deep ECG Model</span> <span class="name-bold">Show Its Work at 10 ms—and Let
-          Clinicians Correct It?</span>
+        <span class="name-light">Why Learn a 12-Lead Wave-Segmentation CBM</span> <span class="name-bold">Instead of Plugging In NeuroKit2?</span>
       </h1>
       <p class="masthead-note">
-        Follow an interactive walkthrough from opaque Black-Box ResNets to window-level Concept Bottleneck &amp; Concept
-        Embedding Models (<code>500 Hz</code>), per-timestamp 1D U-Net soft segmentation with calibrated boundary
-        uncertainty (<code>100 Hz</code>), and zero-shot generalization on unseen US hospital ECGs.
+        Our primary paradigm maps 12-lead ECGs (<code>100 Hz</code>, <code>10 ms</code> steps) onto a mutually exclusive
+        6-class probability simplex <code>[P, PQ, QRS, ST, T, TP (Blank/BG)]</code> with calibrated uncertainty
+        <code>σ(t)</code> and causal wave-mask interventions—eliminating single-lead DSP crashes, inverted-T/BBB failures,
+        and noisy-tier degradation seen in deterministic NeuroKit2 methods, then transferring zero-shot to US clinical ECGs.
       </p>
 
-      <div class="paradigm-grid" aria-label="Concept model paradigms overview">
+      <div class="paradigm-grid" aria-label="Concept encoder and model paradigms overview">
         <div class="paradigm-card">
-          <div class="paradigm-head"><span class="paradigm-tag">Black-Box</span><code class="paradigm-formula">x → z → y</code></div>
-          <p>Unconstrained ResNet capacity. Strong in-domain accuracy, but zero wave localization, zero explanation, and zero test-time correction.</p>
+          <div class="paradigm-head"><span class="paradigm-tag paradigm-tag--nk2">NeuroKit2 DSP</span><code class="paradigm-formula">lead II → peaks</code></div>
+          <p>Deterministic single-lead rules (<code>dwt/cwt/peak/prom</code>). Zero confidence score <code>σ(t)</code>; fails or crashes on inverted T-waves, BBB, pacemakers, and severe noise.</p>
         </div>
         <div class="paradigm-card">
-          <div class="paradigm-head"><span class="paradigm-tag paradigm-tag--cbm">CBM</span><code class="paradigm-formula">x → c → y</code></div>
-          <p>Scalar concept bottleneck (<code>Detached</code> stops task gradients for zero leakage; <code>Joint</code> co-trains). Interpretable linear weights &amp; strongest causal faithfulness.</p>
+          <div class="paradigm-head"><span class="paradigm-tag">Black-Box U-Net</span><code class="paradigm-formula">x → z → y</code></div>
+          <p>Unconstrained 1D U-Net capacity. Strong in-domain pathology AUROC (<code>0.913</code>), but zero wave localization, zero explanation, and zero test-time correction.</p>
         </div>
         <div class="paradigm-card">
-          <div class="paradigm-head"><span class="paradigm-tag paradigm-tag--cem">CEM</span><code class="paradigm-formula">x → (c,c⁺,c⁻) → y</code></div>
-          <p>Per-concept positive/negative embeddings mixed by concept probability <code>c</code>. Matches Black-Box accuracy while preserving test-time interventions &amp; calibrated uncertainty.</p>
+          <div class="paradigm-head"><span class="paradigm-tag paradigm-tag--cbm">Dense CBM</span><code class="paradigm-formula">x → p(c_t)∈Δ⁶ → y</code></div>
+          <p>Mutually exclusive <code>wave6</code> simplex with <code>TP (Blank/BG)</code>. <code>Detached</code> stops task gradients for zero leakage (<code>Δ=−0.002</code>) &amp; sharpest Dice (<code>0.947</code>).</p>
+        </div>
+        <div class="paradigm-card">
+          <div class="paradigm-head"><span class="paradigm-tag paradigm-tag--cem">Dense CEM</span><code class="paradigm-formula">x → (p_t,c⁺,c⁻) → y</code></div>
+          <p>Per-timestamp positive/negative embeddings mixed by <code>p_{k,t}</code>. Matches Black-Box pathology (<code>0.901</code> / <code>0.829</code> OOD) with top boundary uncertainty (<code>2.23× σ</code>).</p>
         </div>
       </div>
 
       <div class="question-block">
-        <span class="preset-label">Ask a CBM Question</span>
-        <div class="question-strip" role="group" aria-label="Jump to core CBM questions">
-          <button class="question-chip" data-jump-act="#signal-section">What does it see?</button>
-          <button class="question-chip" data-jump-act="#pipeline-section">Which concepts matter?</button>
-          <button class="question-chip" data-jump-act="#pipeline-section">Can I fix predictions?</button>
-          <button class="question-chip" data-jump-act="#act-segment">Exact 10 ms boundaries?</button>
+        <span class="preset-label">Ask a Story Question</span>
+        <div class="question-strip" role="group" aria-label="Jump to core story questions">
+          <button class="question-chip" data-jump-act="#act-nk2">Why not NeuroKit2?</button>
+          <button class="question-chip" data-jump-act="#act-segment">Exact 10 ms simplex + TP?</button>
+          <button class="question-chip" data-jump-act="#dense-seg-section">Can I fix pathology?</button>
           <button class="question-chip" data-jump-act="#act-segment" data-jump-preset="georgia_artifact" data-jump-epistemic="1">Knows when it's unsure?</button>
-          <button class="question-chip" data-jump-act="#benchmark-section">Leakage &amp; OOD transfer?</button>
+          <button class="question-chip" data-jump-act="#act-external">Zero-shot OOD transfer?</button>
+          <button class="question-chip" data-jump-act="#part-traditional-cbm">Heatmap vs. Segmentation?</button>
         </div>
       </div>
 
       <div class="preset-block">
         <span class="preset-label">Guided Clinical Cases</span>
         <div class="preset-strip" role="group" aria-label="Guided clinical case presets">
-          <button class="preset-chip active" data-preset="ptbxl_norm">Normal Sinus (PTB-XL #9)</button>
-          <button class="preset-chip" data-preset="ptbxl_afib">Atrial Fibrillation (PTB-XL #8215)</button>
-          <button class="preset-chip" data-preset="georgia_lbbb">Zero-Shot LBBB (Georgia E10019)</button>
-          <button class="preset-chip" data-preset="georgia_iavb">Zero-Shot IAVB (Georgia E00067)</button>
-          <button class="preset-chip" data-preset="georgia_artifact">Signal Artifact (Georgia E00006)</button>
+          <button class="preset-chip active" data-preset="ptbxl_norm">Normal Sinus (#9)</button>
+          <button class="preset-chip" data-preset="ptbxl_nk2_crash">NK2 Crash / CRBBB (#3582)</button>
+          <button class="preset-chip" data-preset="ptbxl_nk2_lbbb">NK2 Inverted-T / CLBBB (#18916)</button>
+          <button class="preset-chip" data-preset="ptbxl_nk2_pace">Pacemaker / All NK2 Crash (#8263)</button>
+          <button class="preset-chip" data-preset="ptbxl_noisy_burst">Burst Noise (#38)</button>
+          <button class="preset-chip" data-preset="georgia_lbbb">Zero-Shot LBBB (E10019)</button>
+          <button class="preset-chip" data-preset="georgia_artifact">Signal Artifact (E00006)</button>
         </div>
       </div>
 
@@ -189,26 +199,500 @@
     </section>
 
     <!-- ══════════════════════════════════════════════════════════════════ -->
-    <!-- PART I (TOP): Traditional Sliding-Window Heartbeat CBM & Concepts -->
+    <!-- PART I (TOP — PRIMARY): Dense Soft-Segmentation & vs. NeuroKit2    -->
     <!-- ══════════════════════════════════════════════════════════════════ -->
-    <div class="part-banner" id="part-traditional-cbm">
+    <div class="part-banner part-banner--seg" id="part-dense-seg">
       <div class="part-banner-meta">
-        <span class="part-pill">Part I · Top</span>
-        <span class="part-kicker">Traditional Window-Level Bottleneck (500 Hz · 1.0 s Slider)</span>
+        <span class="part-pill part-pill--seg">Part I · Top · Primary Storyline</span>
+        <span class="part-kicker">Per-Timestamp 1D U-Net (100 Hz · 10 ms Resolution · Δ⁶ Simplex + TP)</span>
       </div>
-      <div class="part-banner-title">Traditional Heartbeat CBM &amp; CEM — Sliding Window &amp; 10 Morphological Concepts</div>
+      <div class="part-banner-title">Segmentation CBM &amp; CEM — Learned 12-Lead Wave Masks, Uncertainty σ(t) &amp; NeuroKit2 Advantage</div>
       <p class="part-banner-desc">
-        Scrub the <code>1.0s</code> window slider across the 10-second 12-lead ECG to watch the 10 wave &amp; interval
-        concepts (<code>P, Q, R, S, T, U, PR, QRS, ST, QT</code>) and Heartbeat Completeness update in lockstep, then
-        click any concept to apply a causal test-time intervention.
+        At every <code>10 ms</code> step, a 12-lead 1D U-Net partitions the cardiac cycle onto a mutually exclusive
+        simplex <code>[P, PQ, QRS, ST, T, TP (Blank/BG)]</code> with calibrated aleatoric + epistemic boundary
+        uncertainty <code>σ(t)</code>, causal pathology interventions, and systematic resilience where single-lead
+        NeuroKit2 algorithms crash or mislocalize inverted/noisy waves.
       </p>
     </div>
 
-    <!-- ── Act 1: Scan the 12-Lead ECG at 500 Hz ────────────────────────── -->
+    <!-- ── Act 01: 10 ms Dense Soft-Segmentation vs. NeuroKit2 Overlay ────── -->
+    <section class="card story-act" id="act-segment">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">01</span> 10 ms Dense Soft-Segmentation &amp; NeuroKit2 Comparison
+          <span id="seg-record-meta" class="meta-label"></span>
+        </h2>
+        <span id="dense-loading-indicator" class="loading-pill" style="display:none"><span class="spinner" aria-hidden="true"></span><span>Running dense U-Net…</span></span>
+        <div id="dense-interval-badges" class="interval-badges"></div>
+      </div>
+      <p class="story-lead">
+        Unlike single-lead DSP heuristics that emit brittle point peaks with zero confidence estimates, our 12-lead
+        <code>DenseSoftSegCBM</code> and <code>DenseSoftSegCEM</code> predict calibrated soft masks summing to
+        <code>1.0</code> everywhere—including explicit inter-beat <code>TP (Blank/BG)</code> intervals—with
+        <code>σ(t)</code> peaking <code>2.23×</code> higher at wave boundaries and ambiguous segments. Toggle
+        <strong>NeuroKit2 DWT Peaks</strong> below to compare live predictions on the active ECG.
+      </p>
+
+      <div id="seg-controls-bar" class="seg-controls-bar">
+        <label for="ecg-seg-overlay">Waveform Shading</label>
+        <select id="ecg-seg-overlay" title="Shade ECG waveform with per-timestamp wave segmentation">
+          <option value="none">Off</option>
+          <option value="dense_cem" selected>Dense CEM</option>
+          <option value="dense_cbm">Dense CBM</option>
+          <option value="zenodo">Zenodo GT</option>
+        </select>
+        <label for="seg-compare-mode" class="ml">View</label>
+        <select id="seg-compare-mode">
+          <option value="cem_vs_gt" selected>Dense CEM (solid) vs. Zenodo GT (shaded)</option>
+          <option value="cbm_vs_gt">Dense CBM (solid) vs. Zenodo GT (shaded)</option>
+          <option value="cem_vs_cbm">Dense CEM (solid) vs. Dense CBM (dashed)</option>
+          <option value="gt_only">Zenodo / ECGdeli GT Only</option>
+        </select>
+        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer"
+          title="Overlay deterministic NeuroKit2 DWT P / R / T peak detections or failure alert on the 100 Hz ECG">
+          <input id="seg-show-nk2" type="checkbox" checked /> NeuroKit2 DWT Peaks
+        </label>
+        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer"
+          title="Show the TP (Blank / Background) concept covering the isoelectric gap between heartbeats">
+          <input id="seg-show-bg" type="checkbox" checked /> Blank/BG (TP)
+        </label>
+        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer">
+          <input id="seg-show-unc" type="checkbox" checked /> Boundary Uncertainty σ(t)
+        </label>
+        <span id="seg-hover-readout" class="meta-label ml">Hover curve for 10 ms probabilities</span>
+      </div>
+      <div id="seg-nk2-status" class="nk2-status-bar"></div>
+      <div id="dense-seg-legend" class="legend-inline" style="margin-bottom:0.35rem"></div>
+      <div id="seg-signal-hint" class="hint"><span class="spinner" aria-hidden="true"></span> Loading initial ECG recording…</div>
+      <div id="seg-signal-container"></div>
+      <div id="dense-seg-canvas"></div>
+      <div id="unc-strip-container"></div>
+    </section>
+
+    <!-- ── Act 02: From Wave Masks to 5-Class Cardiac Pathology ───────────── -->
+    <section class="card story-act" id="dense-seg-section" style="display:none">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">02</span> From Wave Masks to 5-Class Cardiac Pathology
+          <span class="meta-label" id="dense-seg-status"></span>
+        </h2>
+        <div class="intervention-actions">
+          <label for="dense-int-scope">Scope</label>
+          <select id="dense-int-scope">
+            <option value="record" selected>Full 10s Record</option>
+            <option value="window">Selected 1.0s Window</option>
+          </select>
+          <button id="dense-gt-int-btn" class="secondary-btn small-btn"
+            title="Substitute Zenodo GT soft masks into Dense CBM &amp; Dense CEM">Apply GT Masks</button>
+          <button id="dense-reset-int-btn" class="secondary-btn small-btn" style="display:none">Reset</button>
+        </div>
+      </div>
+      <p class="story-lead">
+        Across 5 PTB-XL superclasses (<code>NORM, MI, STTC, CD, HYP</code>), stopping task gradients into the mask
+        bottleneck (<code>DenseCBM Detached</code>) yields the sharpest waves (<code>0.9472</code> Macro-Dice) and zero
+        leakage (<code>Δ = −0.002</code>), requiring a non-linear temporal head over masks (<code>0.865</code> vs.
+        <code>0.709</code> linear AUROC), while <code>DenseCEM</code> preserves full Black-Box accuracy
+        (<code>0.901</code> vs. <code>0.913</code> AUROC; <code>0.907</code> linear head) with intervened AUROC
+        <code>0.902</code>.
+      </p>
+      <div class="story-prompt">
+        <strong>Try it:</strong> Click <code>ST: 0</code> or <code>QRS: 0</code> below to counterfactually zero out an
+        entire wave segment across all 10 seconds (renormalized onto <code>Δ⁶</code> with <code>TP</code> fallback)
+        and observe the pathology shift relative to the pre-intervention marker.
+      </div>
+
+      <div class="seg-controls-bar" style="margin-bottom:0.75rem">
+        <label for="dense-primary-select">Dense Primary</label>
+        <select id="dense-primary-select">
+          <option value="">— loading… —</option>
+        </select>
+
+        <label for="dense-compare-select" class="ml">Dense Compare</label>
+        <select id="dense-compare-select">
+          <option value="">None</option>
+        </select>
+
+        <label for="dense-blackbox-select" class="ml">Black-Box Ref</label>
+        <select id="dense-blackbox-select">
+          <option value="">None</option>
+        </select>
+      </div>
+      <div id="dense-model-note" class="meta-label" style="margin:-0.45rem 0 0.65rem"></div>
+
+      <div class="dense-panel">
+        <div class="pipe-panel-title">Wave-Mask Interventions (Auto → Ablate 0 → Force 1) &amp; 5-Class Pathology
+          Probabilities</div>
+        <div id="dense-wave-pills" class="dense-pill-bar"></div>
+        <div id="dense-pathology-bars" class="dense-patho-container"></div>
+      </div>
+    </section>
+
+    <!-- ── Act 03: Why Learned 12-Lead CBM/CEM Beats NeuroKit2 ────────────── -->
+    <section class="card story-act" id="act-nk2">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">03</span> Why Learned 12-Lead CBM / CEM Beats NeuroKit2
+          <span class="meta-label">PTB-XL Fold 10 · 4 NK2 Methods (dwt / cwt / peak / prominence) &amp; Noisy Tiers</span>
+        </h2>
+        <div class="tab-group" id="nk2-audit-tabs" role="tablist" aria-label="Switch NeuroKit2 comparison audit table">
+          <button class="tab-btn active" type="button" data-nk2-tab="methods">Multi-Method &amp; Controls (n=300)</button>
+          <button class="tab-btn" type="button" data-nk2-tab="noisy">Unclean / Noisy Tiers (n=2,198)</button>
+        </div>
+      </div>
+      <p class="story-lead">
+        Plugging in deterministic NeuroKit2 fails on inverted/flat T-waves, bundle branch blocks, pacemaker spikes, and
+        severe artifacts—and offers <strong>no confidence score</strong> when its peaks drift or crash. Across
+        <strong>all 2,198 Fold-10 ECGs</strong>, <code>DenseCBM</code> achieves <strong>1,705 wins / 493 ties / 0 losses</strong>
+        against NK2 <code>dwt</code> (and <strong>1,497 / 695 / 6</strong> against per-record <em>best-of-4</em> NeuroKit2),
+        even under strict Lead-II-only Zenodo GT and multi-lead NK2 controls.
+      </p>
+
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-val">0.0%</div>
+          <div class="kpi-lbl">Dense Encoder Crash Rate</div>
+          <div class="kpi-sub">vs. 2.1%–6.9% NK2 crashes (3_severe / PACE)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">4.5 ms</div>
+          <div class="kpi-lbl">DenseCBM T-Wave MAE</div>
+          <div class="kpi-sub">vs. 33.2–47.1 ms across NK2 methods</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">1705 / 0</div>
+          <div class="kpi-lbl">Win / Loss vs. NK2 DWT</div>
+          <div class="kpi-sub">Across all 2,198 Fold-10 ECGs (493 ties)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">0.980</div>
+          <div class="kpi-lbl">DenseCEM σ(t) Triage AUROC</div>
+          <div class="kpi-sub">Flags err_seg_high_uncertainty &amp; 1.86× error σ</div>
+        </div>
+      </div>
+
+      <div class="case-grid" role="group" aria-label="Concrete NeuroKit2 failure showcase cases">
+        <button class="case-card" data-preset="ptbxl_nk2_crash" data-scroll-target="#act-segment">
+          <span class="case-id">PTB-XL #3582 · CRBBB + IMI (NK2 Crash)</span>
+          <span class="case-desc">NK2 <code>dwt/cwt/peak</code> crash (ValueError) &amp; <code>prominence</code> T-F1 = 0.174 vs. our <strong>1.000</strong>.</span>
+        </button>
+        <button class="case-card" data-preset="ptbxl_nk2_lbbb" data-scroll-target="#act-segment">
+          <span class="case-id">PTB-XL #18916 · CLBBB + Inverted T</span>
+          <span class="case-desc">Inverted discordant T-waves break NK2 (<code>T-F1 = 0.00–0.46</code>) while DenseCBM/CEM score <strong>1.000</strong>.</span>
+        </button>
+        <button class="case-card" data-preset="ptbxl_nk2_pace" data-scroll-target="#act-segment">
+          <span class="case-id">PTB-XL #8263 · Pacemaker (3_severe)</span>
+          <span class="case-desc">All 4 NK2 methods crash on pacer spikes vs. our <strong>1.000</strong> 3-wave F1; elevated triage <code>σ(t)</code>.</span>
+        </button>
+        <button class="case-card" data-preset="ptbxl_noisy_burst" data-scroll-target="#act-segment">
+          <span class="case-id">PTB-XL #38 · Burst Noise (Artifact)</span>
+          <span class="case-desc">Transient burst noise corrupts single-lead DSP, while 12-lead U-Net stays locked at <strong>1.000</strong>.</span>
+        </button>
+      </div>
+
+      <div id="nk2-audit-table" style="margin-top:0.85rem"></div>
+    </section>
+
+    <!-- ── Act 04: Zero-Shot External Generalization (Georgia 12-Lead) ──── -->
+    <section class="card story-act" id="act-external">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">04</span> Zero-Shot Generalization: Unseen US Hospital Cohort
+          <span class="meta-label">Georgia 12-Lead ECG · 8,770 clean recordings · 3 seeds · No fine-tuning</span>
+        </h2>
+      </div>
+      <p class="story-lead">
+        Do German PTB-XL wave concepts transfer directly to an unseen US hospital cohort (<code>500 Hz</code> resampled
+        to <code>100 Hz</code>, <code>60 Hz</code> mains hum)? Evaluated zero-shot against independent <strong>NeuroKit2
+          500 Hz DWT</strong> delineation and cardiologist SNOMED-CT labels across all <code>8,770</code> clean Georgia
+        recordings (<code>s42, s43, s44</code>), QRS and P-wave F1 match or exceed the in-domain PTB-XL ceiling while
+        predicted intervals separate conduction &amp; repolarization disorders cleanly (teacher-independent proof).
+      </p>
+
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-val">0.969</div>
+          <div class="kpi-lbl">QRS Peak F1 (±150 ms)</div>
+          <div class="kpi-sub">vs. 0.962 PTB-XL baseline</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">99.35%</div>
+          <div class="kpi-lbl">Canonical Cycle Order</div>
+          <div class="kpi-sub">3-seed 99.39 ± 0.05% · HR MAE 3.51 bpm</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">0.986</div>
+          <div class="kpi-lbl">LBBB QRS AUROC</div>
+          <div class="kpi-sub">150 ms vs. 120 ms NSR (3-seed ±0.001)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-val">0.903</div>
+          <div class="kpi-lbl">1st-Deg AVB PR AUROC</div>
+          <div class="kpi-sub">220 ms vs. 160 ms NSR</div>
+        </div>
+      </div>
+
+      <div class="case-grid" role="group" aria-label="Georgia zero-shot clinical showcase records">
+        <button class="case-card" data-preset="georgia_nsr" data-scroll-target="#act-segment">
+          <span class="case-id">Georgia E00021 · NSR</span>
+          <span class="case-desc">Normal sinus rhythm: clean P–PQ–QRS–ST–T sequence, PR ≈ 180 ms, sharp boundary
+            σ(t).</span>
+        </button>
+        <button class="case-card" data-preset="georgia_af" data-scroll-target="#act-segment">
+          <span class="case-id">Georgia E00005 · RBBB + AF</span>
+          <span class="case-desc">Atrial fibrillation + RBBB: irregular RR intervals, lowered P confidence, 99% CD
+            probability.</span>
+        </button>
+        <button class="case-card" data-preset="georgia_lbbb" data-scroll-target="#act-segment">
+          <span class="case-id">Georgia E10019 · LBBB</span>
+          <span class="case-desc">Widened QRS ≈ 190 ms detected zero-shot with high boundary σ(t) on notched
+            R-waves.</span>
+        </button>
+        <button class="case-card" data-preset="georgia_iavb" data-scroll-target="#act-segment">
+          <span class="case-id">Georgia E00067 · IAVB</span>
+          <span class="case-desc">Prolonged PR interval (&gt;200 ms) separated cleanly by predicted P→QRS span
+            geometry.</span>
+        </button>
+        <button class="case-card" data-preset="georgia_artifact" data-scroll-target="#act-segment">
+          <span class="case-id">Georgia E00006 · Severe Artifact</span>
+          <span class="case-desc">Audited 3_severe_error recording (&gt;10 mV rail spike) elevating epistemic
+            uncertainty.</span>
+        </button>
+      </div>
+
+      <div id="external-comparison-table" style="margin-top:0.85rem"></div>
+    </section>
+
+    <!-- ── Act 05: Visualization Figures (Segmentation, NK2 Audits & Window Studies) -->
+    <section class="card story-act" id="figures-section">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">05</span> Visualization Figures: Segmentation, NeuroKit2 Audits &amp; OOD
+          <span class="meta-label">Click any figure to inspect full resolution</span>
+        </h2>
+        <div class="tab-group" id="figure-filter-tabs" role="tablist" aria-label="Filter visualization figures">
+          <button class="tab-btn active" type="button" data-fig-group="seg">Segmentation &amp; NK2 Audits (6)</button>
+          <button class="tab-btn" type="button" data-fig-group="window">Window Baseline (2)</button>
+          <button class="tab-btn" type="button" data-fig-group="all">All Figures (8)</button>
+        </div>
+      </div>
+      <p class="story-lead">
+        Publication-ready visual comparisons generated directly from the PTB-XL Test Fold 10 (<code>2,198</code>
+        records), multi-method NeuroKit2 failure audits, noisy severity tiers, and zero-shot Georgia 12-Lead
+        (<code>8,770</code> clean records) suites.
+      </p>
+
+      <div id="seg-figures-gallery" class="figures-grid">
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect NeuroKit2 Multi-Method Failure Cases vs Dense Encoder figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/nk2_failure_cases.png" loading="lazy"
+              alt="PTB-XL Fold-10 failure audit showing concrete ECG cases where NeuroKit2 dwt, cwt, peak, and prominence fail or crash while DenseCBM and DenseCEM remain accurate with calibrated uncertainty" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">NeuroKit2 Multi-Method Failure Cases vs. Dense Encoder &amp; σ(t)</div>
+            <p>300 Fold-10 records vs. 4 NK2 methods (<code>dwt/cwt/peak/prominence</code>): concrete crashes &amp;
+              T/P/QRS failures (<code>#3582</code>, <code>#18121</code>, <code>#15180</code>) and high-<code>σ(t)</code>
+              expert-review triage (<code>#16920</code>).</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Unclean and Noisy PTB-XL Quality-Tier Robustness figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/ptbxl_noisy_comparison.png" loading="lazy"
+              alt="Full Fold-10 2,198-record quality-tier degradation from 0_clean to 3_severe_error, artifact subtypes, and DenseCEM uncertainty escalation versus NeuroKit2" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Unclean / Noisy PTB-XL Quality Tiers (2,198 Fold-10 Records)</div>
+            <p><code>0_clean → 3_severe_error</code> &amp; pacemaker/noise degradation (<code>DenseCBM −0.022</code> vs.
+              <code>NK2 DWT −0.074</code>), escalating <code>σ(t)</code>, and noisy showcase ECGs (<code>#38</code>,
+              <code>#8263</code>, <code>#1456</code>).</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Per-Timestamp Dense Soft-Segmentation CBM vs CEM figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/dense_softseg_cbm_vs_cem.png" loading="lazy"
+              alt="100 Hz per-timestamp wave6 soft masks predicted by DenseSoftSegCEM and DenseSoftSegCBM against Zenodo 7610236 ground truth with boundary uncertainty" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Dense Soft-Segmentation CBM vs. CEM &amp; Boundary Uncertainty σ(t)</div>
+            <p>100 Hz (10 ms) per-timestamp <code>wave6</code> masks (<code>P, PQ, QRS, ST, T, TP</code>) against Zenodo
+              7610236 GT, with aleatoric + epistemic boundary uncertainty <code>σ(t)</code> peaking sharply at wave
+              onsets and offsets.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Per-Wave Segmentation Comparison Across Model Families figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/segmentation_comparison.png" loading="lazy"
+              alt="Per-wave Hard Dice comparison across 3 seeds and soft-mask KL divergence versus segmentation error detection AUROC" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Per-Wave Segmentation Dice, KL Divergence &amp; Error Detection (3 Seeds)</div>
+            <p>Gradient-isolated <code>DenseCBM (Detached)</code> leads across all 6 segments (<code>0.9472</code>
+              Macro-Dice), while <code>DenseCEM</code> achieves top error-detection AUROC (<code>0.8884</code>) and
+              <code>2.23×</code> boundary/interior <code>σ</code> contrast.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Challenging Clinical ECGs AFIB Bundle Branch Block and Acute MI figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/clinical_ecgs_dense.png" loading="lazy"
+              alt="Unseen Fold-10 clinical recordings AFIB, CLBBB/CRBBB, and AMI/IMI showing window CEM and 100 Hz DenseSoftSegCEM wave masks and 5-class pathology probabilities" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Challenging Clinical ECGs: AFIB, Bundle Branch Block &amp; Acute MI</div>
+            <p>Unseen Fold-10 clinical cases pairing 100 Hz <code>DenseSoftSegCEM</code> wave masks and 5-class
+              pathology probabilities (right) with secondary window-level CEM tracking (left).</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Zero-Shot External Validation on Georgia 12-Lead ECG figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/external_georgia_segmentation.png" loading="lazy"
+              alt="Zero-shot external validation on Georgia 12-Lead ECG showing Lead-II wave bands, NeuroKit2 fiducials, DenseCEM boundary uncertainty, and clinical interval separation" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Zero-Shot External Validation on Georgia 12-Lead ECG (8,770 Records)</div>
+            <p>Lead-II zooms (<code>NSR, RBBB|AF, LBBB</code>) with zero-shot wave bands &amp; boundary
+              <code>σ(t)</code> alongside PTB-XL vs. Georgia NK2 peak F1 and clinical <code>QRS / PR / QT</code>
+              interval separation.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
+          aria-label="Inspect Window-Level CBM vs CEM Sliding-Window Activations figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/window_cbm_vs_cem.png" loading="lazy"
+              alt="PTB-XL Test Record 9 waveform, Zenodo soft masks, sliding-window QRS ST QT activations, and heartbeat completeness timeline for CBM vs CEM" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Secondary Baseline: Window CBM vs. CEM Sliding-Window Activations (#9)</div>
+            <p>12-lead ECG waveform, Zenodo 7610236 soft masks, sliding-window interval activations (<code>QRS, ST,
+                QT</code>), and heartbeat completeness timeline for <code>cbm_softseg</code> vs.
+              <code>cem_softseg</code>.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
+          aria-label="Inspect Window-Level Concept Intervention Curves and Learned Importance figure">
+          <div class="figure-img-wrap">
+            <img src="./assets/window_interventions.png" loading="lazy"
+              alt="Uncertainty-guided versus random test-time concept intervention curves across 50,508 Fold-10 sliding windows and learned classifier weights" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Secondary Baseline: Window Intervention Curves &amp; Concept Weights</div>
+            <p>Uncertainty-guided vs. random test-time intervention curves across <code>50,508</code> Fold-10 sliding
+              windows (left) and learned relative concept-to-task weights (right).</p>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <!-- ── Act 06: Full-Dataset Benchmarks & Takeaways ────────────────────── -->
+    <section class="card story-act" id="benchmark-section">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">06</span> Full-Dataset Benchmarks, Predictors &amp; Takeaways
+          <span class="meta-label" id="benchmark-subtitle">PTB-XL Fold 10</span>
+        </h2>
+      </div>
+      <p class="story-lead">
+        Aggregate test metrics across <code>2,198</code> unseen PTB-XL Fold-10 records (<code>2.20M</code> timestamps @
+        100 Hz) and zero-shot Georgia evaluation confirm complementary strengths across model families.
+      </p>
+
+      <div class="dense-panel" style="margin-bottom:1.1rem">
+        <div class="section-header" style="margin-bottom:0.5rem">
+          <div class="pipe-panel-title" id="dense-benchmark-title" style="margin-bottom:0">Per-Timestamp Test Benchmark
+            · Fold 10 (2.20M Timestamps)</div>
+          <div class="tab-group" id="dense-bench-toggle">
+            <button class="tab-btn active" data-bench-ds="ptbxl">PTB-XL Fold 10</button>
+            <button class="tab-btn" data-bench-ds="georgia">Georgia Zero-Shot</button>
+          </div>
+        </div>
+        <div id="dense-metrics-table"></div>
+      </div>
+
+      <div id="dense-ablation-summary" class="story-callout">
+        <strong>3-Seed Per-Pathology Variance &amp; Predictor Structure (<code>--task-head linear</code> vs. Non-Linear):</strong>
+        On PTB-XL Fold 10 (3 seeds: <code>NORM / MI / STTC / CD / HYP</code>), <code>DenseCEM</code> reaches
+        <code>0.9013 ± 0.0012</code> (<code>0.938 / 0.912 / 0.925 / 0.918 / 0.814</code>) and <code>DenseCBM Detached</code>
+        <code>0.8658 ± 0.0005</code>. Switching to a strictly linear head (<code>nn.Linear</code> over mean-pooled masks)
+        drops pure mask-only <code>DenseCBM Detached</code> sharply (<code>0.8652 → 0.7094</code>, <code>−0.1558</code>),
+        showing morphological timing needs a non-linear temporal head over <code>p(c_t)</code>—whereas rich 16-D embeddings
+        allow linear <code>DenseCEM</code> (<code>0.9072</code>) and <code>DenseMultiTask</code> (<code>0.9110</code>) to
+        match non-linear heads.
+      </div>
+
+      <div class="benchmark-grid">
+        <div id="metrics-summary-container" class="metrics-col"></div>
+        <div id="intervention-curve-container" class="curve-col"></div>
+      </div>
+
+      <details id="concept-breakdown-details" class="controls-drawer" style="margin-top:0.9rem">
+        <summary class="controls-summary">
+          <span class="controls-summary-left">
+            <span class="controls-pill">Deep Dive</span>
+            <span>Per-Wave Dice, Bottleneck Leakage Probes &amp; Secondary Window Concept F1</span>
+          </span>
+          <span class="controls-summary-right">Expand breakdown ▾</span>
+        </summary>
+        <div class="breakdown-grid">
+          <div id="per-concept-table"></div>
+          <div id="dense-leakage-table"></div>
+        </div>
+      </details>
+
+      <div class="takeaway-grid">
+        <div class="takeaway-card">
+          <div class="takeaway-title">Learned 12-Lead vs. NeuroKit2</div>
+          <p><code>DenseCBM</code> / <code>DenseCEM</code> eliminate NK2 crashes (<code>0.0%</code> vs.
+            <code>2.1%–6.9%</code>), cut T-wave MAE from <code>33–47 ms</code> to <code>4.5 ms</code>, win
+            <code>1,705 / 0</code> vs. NK2 DWT across all 2,198 records, and triage errors with <code>σ(t)</code>.</p>
+        </div>
+        <div class="takeaway-card">
+          <div class="takeaway-title">DenseCBM (Detached)</div>
+          <p>Use when <strong>mask sharpness, zero leakage, and strict causal faithfulness</strong> matter most: leads
+            per-wave Dice across all 6 segments including <code>TP</code> (<code>0.9472</code>), Δ leakage
+            <code>−0.002</code>, and largest ST ablation response (<code>0.201</code>).</p>
+        </div>
+        <div class="takeaway-card">
+          <div class="takeaway-title">DenseCEM (Embeddings)</div>
+          <p>Use for the best <strong>accuracy–uncertainty balance</strong>: matches Black-Box pathology performance
+            (<code>0.901</code> PTB-XL / <code>0.829</code> Georgia OOD) while delivering the sharpest
+            <code>2.23×</code> boundary uncertainty contrast.
+          </p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- PART II (BOTTOM — SECONDARY): Sliding-Window Heatmap Baseline      -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="part-banner part-banner--baseline" id="part-traditional-cbm">
+      <div class="part-banner-meta">
+        <span class="part-pill">Part II · Bottom · Secondary Baseline</span>
+        <span class="part-kicker">Window-Level Sliding-Window Heatmap (500 Hz · 1.0 s Slider)</span>
+      </div>
+      <div class="part-banner-title">Secondary Baseline: Sliding-Window Heartbeat Heatmap &amp; 10 Morphological Concepts</div>
+      <p class="part-banner-desc">
+        Comparison baseline sliding a <code>1.0 s</code> window across the <code>500 Hz</code> ECG to score co-occurring
+        morphological concepts (<code>P, Q, R, S, T, U, PR, QRS, ST, QT</code>) with linear bottleneck heads—contrasted
+        against the mutually exclusive per-timestamp segmentation storyline above.
+      </p>
+    </div>
+
+    <!-- ── Act 07: Scan the 12-Lead ECG at 500 Hz (Sliding Window) ─────── -->
     <section class="card story-act" id="signal-section">
       <div class="section-header">
         <h2 class="cv-heading">
-          <span class="act-num">01</span> Scan the 12-Lead ECG at 500 Hz
+          <span class="act-num">07</span> Secondary Baseline: Sliding-Window Heatmap (500 Hz)
           <span id="record-meta" class="meta-label"></span>
         </h2>
         <div class="act1-actions">
@@ -216,12 +700,13 @@
           <span id="sweep-status" class="status-label"></span>
         </div>
       </div>
-      <p class="story-lead">
-        A 1.0-second classifier slides across the full 10-second 12-lead recording, scoring whether a complete P–QRS–T
-        heartbeat sits inside the frame. Instead of outputting a raw opaque score alone, our Concept Bottleneck
-        (<code>CBM</code>) and Concept Embedding (<code>CEM</code>) models track ten morphological waves and intervals
-        in parallel.
-      </p>
+      <div class="story-callout">
+        <strong>Heatmap vs. Segmentation (Why Act 01 Is Primary):</strong> This <code>1.0 s</code> sliding-window baseline
+        outputs a temporal <em>heatmap</em> of co-occurring concept presence probabilities inside a beat frame—so mutual
+        exclusivity cannot be enforced structurally and inter-beat <code>TP (Blank/BG)</code> or exact wave onsets/offsets
+        are not localized. Use it as a comparison control alongside the mutually exclusive <code>10 ms</code> segmentation
+        in Part I.
+      </div>
       <div class="story-prompt">
         <strong>Try it:</strong> Drag the red <code>1.0s</code> window onto an inter-beat gap—or press <em>Play
           Sweep</em>—to watch <code>QT</code> and completeness probabilities drop in lockstep.
@@ -267,11 +752,11 @@
       </div>
     </section>
 
-    <!-- ── Act 2: Inside the Bottleneck — Live Causal Interventions ──────── -->
+    <!-- ── Act 08: Window Bottleneck Linear Predictor & Interventions ────── -->
     <section class="card story-act" id="pipeline-section" style="display:none">
       <div class="section-header">
         <h2 class="cv-heading">
-          <span class="act-num">02</span> Inside the Bottleneck: Live Causal Interventions
+          <span class="act-num">08</span> Window Bottleneck: Linear Predictor &amp; Concept Interventions
           <span class="window-info" id="window-pos-label"></span>
           <span class="gt-pill" id="gt-window-pill"></span>
         </h2>
@@ -281,10 +766,10 @@
         </div>
       </div>
       <p class="story-lead">
-        Unlike post-hoc attribution maps that can ignore unsupervised channels, blocking residual leakage (masking the
-        unlabeled <code>U</code>-wave in <code>cbm_softseg_masked</code> cuts impurity <code>OIS 0.126 → 0.089</code>)
-        forces the classifier to rely strictly on genuine wave concepts—making test-time overrides causally faithful
-        even inside static CDN deployments via exact exported linear heads.
+        Unlike dense masks over 1,000 timestamps, the 1.0 s window heads use strictly <strong>linear</strong>
+        predictors over the 10 morphological concepts. Blocking residual leakage (masking the unlabeled <code>U</code>-wave
+        in <code>cbm_softseg_masked</code> cuts impurity <code>OIS 0.126 → 0.089</code>) ensures causally faithful
+        overrides.
       </p>
       <div class="story-prompt">
         <strong>Try it:</strong> Click any concept pill below (<code>Auto → 1 → 0</code>)—for instance toggle
@@ -358,367 +843,6 @@
           <span id="concept-weights-note" class="meta-label"></span>
         </div>
         <div id="concept-weights-bars" class="weights-bars"></div>
-      </div>
-    </section>
-
-    <!-- ══════════════════════════════════════════════════════════════════ -->
-    <!-- PART II (BOTTOM): Per-Timestamp Soft-Segmentation CBM/CEM & Figures -->
-    <!-- ══════════════════════════════════════════════════════════════════ -->
-    <div class="part-banner part-banner--seg" id="part-dense-seg">
-      <div class="part-banner-meta">
-        <span class="part-pill part-pill--seg">Part II · Bottom</span>
-        <span class="part-kicker">Per-Timestamp 1D U-Net (100 Hz · 10 ms Resolution)</span>
-      </div>
-      <div class="part-banner-title">Segmentation CBM &amp; CEM — Per-Timestamp Wave Masks, Pathology &amp; Visualization Figures</div>
-      <p class="part-banner-desc">
-        Move beyond scalar window indicators to dense per-timestamp <code>wave6</code> soft-segmentation
-        (<code>DenseSoftSegCBM</code> &amp; <code>DenseSoftSegCEM</code>), calibrated boundary uncertainty
-        <code>σ(t)</code>, 5-class pathology interventions, zero-shot Georgia OOD validation, and benchmark
-        visualization figures.
-      </p>
-    </div>
-
-    <!-- ── Act 3: Zooming to 10 ms — Dense Soft-Segmentation & σ(t) ──────── -->
-    <section class="card story-act" id="act-segment" style="display:none">
-      <div class="section-header">
-        <h2 class="cv-heading">
-          <span class="act-num">03</span> Zooming In to 10 ms: Dense Soft-Segmentation &amp; Uncertainty
-        </h2>
-        <span id="dense-loading-indicator" class="loading-pill" style="display:none"><span class="spinner" aria-hidden="true"></span><span>Running dense U-Net…</span></span>
-        <div id="dense-interval-badges" class="interval-badges"></div>
-      </div>
-      <p class="story-lead">
-        Window-level indicators tell us <em>whether</em> a wave exists, not <em>where</em> it starts or ends. A 1D U-Net
-        maps all 12 leads at <code>100 Hz</code> (<code>10 ms</code> steps) to a mutually exclusive 6-class probability
-        simplex <code>[P, PQ, QRS, ST, T, TP (Blank/BG)]</code>—where <code>TP</code> explicitly captures the blank
-        isoelectric background between heartbeats so probabilities sum to <code>1.0</code> everywhere—supervised on
-        Zenodo 7610236 (ECGdeli U-Net), paired with heteroscedastic + MC-Dropout boundary uncertainty <code>σ(t)</code>
-        peaking <code>2.23×</code> higher at wave onsets and offsets.
-      </p>
-
-      <div id="seg-controls-bar" class="seg-controls-bar">
-        <label for="ecg-seg-overlay">Waveform Shading</label>
-        <select id="ecg-seg-overlay" title="Shade ECG waveform with per-timestamp wave segmentation">
-          <option value="none">Off</option>
-          <option value="dense_cem" selected>Dense CEM</option>
-          <option value="dense_cbm">Dense CBM</option>
-          <option value="zenodo">Zenodo GT</option>
-        </select>
-        <label for="seg-compare-mode" class="ml">View</label>
-        <select id="seg-compare-mode">
-          <option value="cem_vs_gt" selected>Dense CEM (solid) vs. Zenodo GT (shaded)</option>
-          <option value="cbm_vs_gt">Dense CBM (solid) vs. Zenodo GT (shaded)</option>
-          <option value="cem_vs_cbm">Dense CEM (solid) vs. Dense CBM (dashed)</option>
-          <option value="gt_only">Zenodo / ECGdeli GT Only</option>
-        </select>
-        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer"
-          title="Show the TP (Blank / Background) concept covering the isoelectric gap between heartbeats">
-          <input id="seg-show-bg" type="checkbox" checked /> Blank/BG (TP)
-        </label>
-        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer">
-          <input id="seg-show-unc" type="checkbox" checked /> Boundary Uncertainty σ(t)
-        </label>
-        <span id="seg-hover-readout" class="meta-label ml">Hover curve for 10 ms probabilities</span>
-      </div>
-      <div id="dense-seg-legend" class="legend-inline" style="margin-bottom:0.35rem"></div>
-      <div id="seg-signal-container"></div>
-      <div id="dense-seg-canvas"></div>
-      <div id="unc-strip-container"></div>
-    </section>
-
-    <!-- ── Act 4: From Wave Masks to 5-Class Cardiac Pathology ───────────── -->
-    <section class="card story-act" id="dense-seg-section" style="display:none">
-      <div class="section-header">
-        <h2 class="cv-heading">
-          <span class="act-num">04</span> From Wave Masks to 5-Class Cardiac Pathology
-          <span class="meta-label" id="dense-seg-status"></span>
-        </h2>
-        <div class="intervention-actions">
-          <label for="dense-int-scope">Scope</label>
-          <select id="dense-int-scope">
-            <option value="record" selected>Full 10s Record</option>
-            <option value="window">Selected 1.0s Window</option>
-          </select>
-          <button id="dense-gt-int-btn" class="secondary-btn small-btn"
-            title="Substitute Zenodo GT soft masks into Dense CBM &amp; Dense CEM">Apply GT Masks</button>
-          <button id="dense-reset-int-btn" class="secondary-btn small-btn" style="display:none">Reset</button>
-        </div>
-      </div>
-      <p class="story-lead">
-        Across 5 PTB-XL superclasses (<code>NORM, MI, STTC, CD, HYP</code>), stopping task gradients into the mask
-        bottleneck (<code>DenseCBM Detached</code>) yields the sharpest waves (<code>0.9472</code> Macro-Dice) and zero
-        leakage (<code>Δ = −0.002</code>), while <code>DenseCEM</code> recovers full Black-Box diagnostic accuracy
-        (<code>0.901</code> vs. <code>0.913</code> AUROC) with intervened AUROC <code>0.902</code>.
-      </p>
-      <div class="story-prompt">
-        <strong>Try it:</strong> Click <code>ST: 0</code> or <code>QRS: 0</code> below to counterfactually zero out an
-        entire wave segment across all 10 seconds and observe the pathology shift relative to the pre-intervention
-        marker.
-      </div>
-
-      <div class="seg-controls-bar" style="margin-bottom:0.75rem">
-        <label for="dense-primary-select">Dense Primary</label>
-        <select id="dense-primary-select">
-          <option value="">— loading… —</option>
-        </select>
-
-        <label for="dense-compare-select" class="ml">Dense Compare</label>
-        <select id="dense-compare-select">
-          <option value="">None</option>
-        </select>
-
-        <label for="dense-blackbox-select" class="ml">Black-Box Ref</label>
-        <select id="dense-blackbox-select">
-          <option value="">None</option>
-        </select>
-      </div>
-      <div id="dense-model-note" class="meta-label" style="margin:-0.45rem 0 0.65rem"></div>
-
-      <div class="dense-panel">
-        <div class="pipe-panel-title">Wave-Mask Interventions (Auto → Ablate 0 → Force 1) &amp; 5-Class Pathology
-          Probabilities</div>
-        <div id="dense-wave-pills" class="dense-pill-bar"></div>
-        <div id="dense-pathology-bars" class="dense-patho-container"></div>
-      </div>
-    </section>
-
-    <!-- ── Act 5: Zero-Shot External Generalization (Georgia 12-Lead) ───── -->
-    <section class="card story-act" id="act-external">
-      <div class="section-header">
-        <h2 class="cv-heading">
-          <span class="act-num">05</span> Zero-Shot Generalization: Unseen US Hospital Cohort
-          <span class="meta-label">Georgia 12-Lead ECG · 8,770 clean recordings · No fine-tuning</span>
-        </h2>
-      </div>
-      <p class="story-lead">
-        Do German PTB-XL wave concepts transfer directly to an unseen US hospital cohort (<code>500 Hz</code> resampled
-        to <code>100 Hz</code>, <code>60 Hz</code> mains hum)? Evaluated zero-shot against independent <strong>NeuroKit2
-          500 Hz DWT</strong> delineation and cardiologist SNOMED-CT labels across all <code>8,770</code> clean Georgia
-        recordings, QRS and P-wave F1 match or exceed the in-domain PTB-XL ceiling while predicted intervals separate
-        conduction &amp; repolarization disorders cleanly.
-      </p>
-
-      <div class="kpi-strip">
-        <div class="kpi-card">
-          <div class="kpi-val">0.969</div>
-          <div class="kpi-lbl">QRS Peak F1 (±150 ms)</div>
-          <div class="kpi-sub">vs. 0.962 PTB-XL baseline</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val">99.35%</div>
-          <div class="kpi-lbl">Canonical Cycle Order</div>
-          <div class="kpi-sub">HR MAE 3.51 bpm (r = 0.81)</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val">0.986</div>
-          <div class="kpi-lbl">LBBB QRS AUROC</div>
-          <div class="kpi-sub">150 ms vs. 120 ms NSR</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-val">0.903</div>
-          <div class="kpi-lbl">1st-Deg AVB PR AUROC</div>
-          <div class="kpi-sub">220 ms vs. 160 ms NSR</div>
-        </div>
-      </div>
-
-      <div class="case-grid" role="group" aria-label="Georgia zero-shot clinical showcase records">
-        <button class="case-card" data-preset="georgia_nsr" data-scroll-target="#act-segment">
-          <span class="case-id">Georgia E00021 · NSR</span>
-          <span class="case-desc">Normal sinus rhythm: clean P–PQ–QRS–ST–T sequence, PR ≈ 180 ms, sharp boundary
-            σ(t).</span>
-        </button>
-        <button class="case-card" data-preset="georgia_af" data-scroll-target="#act-segment">
-          <span class="case-id">Georgia E00005 · RBBB + AF</span>
-          <span class="case-desc">Atrial fibrillation + RBBB: irregular RR intervals, lowered P confidence, 99% CD
-            probability.</span>
-        </button>
-        <button class="case-card" data-preset="georgia_lbbb" data-scroll-target="#act-segment">
-          <span class="case-id">Georgia E10019 · LBBB</span>
-          <span class="case-desc">Widened QRS ≈ 190 ms detected zero-shot with high boundary σ(t) on notched
-            R-waves.</span>
-        </button>
-        <button class="case-card" data-preset="georgia_iavb" data-scroll-target="#act-segment">
-          <span class="case-id">Georgia E00067 · IAVB</span>
-          <span class="case-desc">Prolonged PR interval (&gt;200 ms) separated cleanly by predicted P→QRS span
-            geometry.</span>
-        </button>
-        <button class="case-card" data-preset="georgia_artifact" data-scroll-target="#act-segment">
-          <span class="case-id">Georgia E00006 · Severe Artifact</span>
-          <span class="case-desc">Audited 3_severe_error recording (&gt;10 mV rail spike) elevating epistemic
-            uncertainty.</span>
-        </button>
-      </div>
-
-      <div id="external-comparison-table" style="margin-top:0.85rem"></div>
-    </section>
-
-    <!-- ── Act 5b: Visualization Figures (Segmentation CBM/CEM & Window Studies) -->
-    <section class="card story-act" id="figures-section">
-      <div class="section-header">
-        <h2 class="cv-heading">
-          <span class="act-num">05b</span> Visualization Figures: Segmentation CBM / CEM &amp; Clinical Studies
-          <span class="meta-label">Click any figure to inspect full resolution</span>
-        </h2>
-        <div class="tab-group" id="figure-filter-tabs" role="tablist" aria-label="Filter visualization figures">
-          <button class="tab-btn active" type="button" data-fig-group="seg">Segmentation CBM / CEM (4)</button>
-          <button class="tab-btn" type="button" data-fig-group="window">Window CBM / CEM (2)</button>
-          <button class="tab-btn" type="button" data-fig-group="all">All Figures (6)</button>
-        </div>
-      </div>
-      <p class="story-lead">
-        Publication-ready visual comparisons generated directly from the PTB-XL Test Fold 10 (<code>2,198</code>
-        records) and zero-shot Georgia 12-Lead (<code>8,770</code> clean records) evaluation suites.
-      </p>
-
-      <div id="seg-figures-gallery" class="figures-grid">
-        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
-          aria-label="Inspect Per-Timestamp Dense Soft-Segmentation CBM vs CEM figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/dense_softseg_cbm_vs_cem.png" loading="lazy"
-              alt="100 Hz per-timestamp wave6 soft masks predicted by DenseSoftSegCEM and DenseSoftSegCBM against Zenodo 7610236 ground truth with boundary uncertainty" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Dense Soft-Segmentation CBM vs. CEM &amp; Boundary Uncertainty σ(t)</div>
-            <p>100 Hz (10 ms) per-timestamp <code>wave6</code> masks (<code>P, PQ, QRS, ST, T</code>) against Zenodo
-              7610236 GT, with aleatoric + epistemic boundary uncertainty <code>σ(t)</code> peaking sharply at wave
-              onsets and offsets.</p>
-          </figcaption>
-        </figure>
-
-        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
-          aria-label="Inspect Per-Wave Segmentation Comparison Across Model Families figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/segmentation_comparison.png" loading="lazy"
-              alt="Per-wave Hard Dice comparison across 3 seeds and soft-mask KL divergence versus segmentation error detection AUROC" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Per-Wave Segmentation Dice, KL Divergence &amp; Error Detection (3 Seeds)</div>
-            <p>Gradient-isolated <code>DenseCBM (Detached)</code> leads across all 6 segments (<code>0.9472</code>
-              Macro-Dice), while <code>DenseCEM</code> achieves top error-detection AUROC (<code>0.8884</code>) and
-              <code>2.23×</code> boundary/interior <code>σ</code> contrast.</p>
-          </figcaption>
-        </figure>
-
-        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
-          aria-label="Inspect Challenging Clinical ECGs AFIB Bundle Branch Block and Acute MI figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/clinical_ecgs_dense.png" loading="lazy"
-              alt="Unseen Fold-10 clinical recordings AFIB, CLBBB/CRBBB, and AMI/IMI showing window CEM and 100 Hz DenseSoftSegCEM wave masks and 5-class pathology probabilities" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Challenging Clinical ECGs: AFIB, Bundle Branch Block &amp; Acute MI</div>
-            <p>Unseen Fold-10 clinical cases pairing window-level CEM P-wave &amp; completeness tracking (left) with
-              100 Hz <code>DenseSoftSegCEM</code> wave masks and 5-class pathology probabilities (right).</p>
-          </figcaption>
-        </figure>
-
-        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
-          aria-label="Inspect Zero-Shot External Validation on Georgia 12-Lead ECG figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/external_georgia_segmentation.png" loading="lazy"
-              alt="Zero-shot external validation on Georgia 12-Lead ECG showing Lead-II wave bands, NeuroKit2 fiducials, DenseCEM boundary uncertainty, and clinical interval separation" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Zero-Shot External Validation on Georgia 12-Lead ECG (8,770 Records)</div>
-            <p>Lead-II zooms (<code>NSR, RBBB|AF, LBBB</code>) with zero-shot wave bands &amp; boundary
-              <code>σ(t)</code> alongside PTB-XL vs. Georgia NK2 peak F1 and clinical <code>QRS / PR / QT</code>
-              interval separation.</p>
-          </figcaption>
-        </figure>
-
-        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
-          aria-label="Inspect Window-Level CBM vs CEM Sliding-Window Activations figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/window_cbm_vs_cem.png" loading="lazy"
-              alt="PTB-XL Test Record 9 waveform, Zenodo soft masks, sliding-window QRS ST QT activations, and heartbeat completeness timeline for CBM vs CEM" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Window-Level CBM vs. CEM Sliding-Window Activations (PTB-XL #9)</div>
-            <p>12-lead ECG waveform, Zenodo 7610236 soft masks, sliding-window interval activations (<code>QRS, ST,
-                QT</code>), and heartbeat completeness timeline for <code>cbm_softseg</code> vs.
-              <code>cem_softseg</code>.</p>
-          </figcaption>
-        </figure>
-
-        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
-          aria-label="Inspect Window-Level Concept Intervention Curves and Learned Importance figure">
-          <div class="figure-img-wrap">
-            <img src="./assets/window_interventions.png" loading="lazy"
-              alt="Uncertainty-guided versus random test-time concept intervention curves across 50,508 Fold-10 sliding windows and learned classifier weights" />
-          </div>
-          <figcaption class="figure-caption">
-            <div class="figure-title">Window Concept Intervention Curves &amp; Learned Concept Importance</div>
-            <p>Uncertainty-guided vs. random test-time intervention curves across <code>50,508</code> Fold-10 sliding
-              windows (left) and learned relative concept-to-task weights (right).</p>
-          </figcaption>
-        </figure>
-      </div>
-    </section>
-
-    <!-- ── Act 6: Full-Dataset Benchmarks & Takeaways ────────────────────── -->
-    <section class="card story-act" id="benchmark-section">
-      <div class="section-header">
-        <h2 class="cv-heading">
-          <span class="act-num">06</span> Full-Dataset Benchmarks &amp; Takeaways
-          <span class="meta-label" id="benchmark-subtitle">PTB-XL Fold 10</span>
-        </h2>
-      </div>
-      <p class="story-lead">
-        Aggregate test metrics across <code>2,198</code> unseen PTB-XL Fold-10 records (<code>2.20M</code> timestamps @
-        100 Hz) and zero-shot Georgia evaluation confirm complementary strengths across model families.
-      </p>
-
-      <div class="dense-panel" style="margin-bottom:1.1rem">
-        <div class="section-header" style="margin-bottom:0.5rem">
-          <div class="pipe-panel-title" id="dense-benchmark-title" style="margin-bottom:0">Per-Timestamp Test Benchmark
-            · Fold 10 (2.20M Timestamps)</div>
-          <div class="tab-group" id="dense-bench-toggle">
-            <button class="tab-btn active" data-bench-ds="ptbxl">PTB-XL Fold 10</button>
-            <button class="tab-btn" data-bench-ds="georgia">Georgia Zero-Shot</button>
-          </div>
-        </div>
-        <div id="dense-metrics-table"></div>
-      </div>
-
-      <div class="benchmark-grid">
-        <div id="metrics-summary-container" class="metrics-col"></div>
-        <div id="intervention-curve-container" class="curve-col"></div>
-      </div>
-
-      <details id="concept-breakdown-details" class="controls-drawer" style="margin-top:0.9rem">
-        <summary class="controls-summary">
-          <span class="controls-summary-left">
-            <span class="controls-pill">Deep Dive</span>
-            <span>Per-Concept F1 (10 concepts), Per-Wave Dice &amp; Bottleneck Leakage Probes</span>
-          </span>
-          <span class="controls-summary-right">Expand breakdown ▾</span>
-        </summary>
-        <div class="breakdown-grid">
-          <div id="per-concept-table"></div>
-          <div id="dense-leakage-table"></div>
-        </div>
-      </details>
-
-      <div class="takeaway-grid">
-        <div class="takeaway-card">
-          <div class="takeaway-title">DenseCBM (Detached)</div>
-          <p>Use when <strong>mask sharpness, zero leakage, and strict causal faithfulness</strong> matter most: leads
-            per-wave Dice across all 6 segments (<code>0.9472</code>), Δ leakage <code>−0.002</code>, and largest ST
-            ablation response (<code>0.201</code>).</p>
-        </div>
-        <div class="takeaway-card">
-          <div class="takeaway-title">DenseCEM (Embeddings)</div>
-          <p>Use for the best <strong>accuracy–uncertainty balance</strong>: matches Black-Box pathology performance
-            (<code>0.901</code> PTB-XL / <code>0.8276</code> Georgia OOD) while delivering the sharpest
-            <code>2.23×</code> boundary uncertainty contrast.
-          </p>
-        </div>
-        <div class="takeaway-card">
-          <div class="takeaway-title">DenseBlackBox Baseline</div>
-          <p>Strong in-domain upper bound (<code>0.913</code> PTB-XL AUROC), but provides <strong>zero wave
-              localization, zero causal intervenability</strong>, and loses its slight edge to DenseCEM on zero-shot
-            Georgia transfer.</p>
-        </div>
       </div>
     </section>
 

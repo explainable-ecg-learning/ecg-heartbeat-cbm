@@ -129,6 +129,8 @@ def _load_external_paths() -> Tuple[Path, Path]:
 
 
 GEORGIA_ROOT, EXTERNAL_BENCH_PATH = _load_external_paths()
+NK2_FAILURE_AUDIT_PATH = REPO_ROOT / "experiments" / "results" / "nk2_failure_audit.json"
+PTBXL_NOISY_AUDIT_PATH = REPO_ROOT / "experiments" / "results" / "ptbxl_noisy_audit.json"
 _raw_precalc = os.environ.get("ECG_PRECALC_DIR", str(Path(__file__).resolve().parent / "vercel" / "data"))
 PRECALC_DIR = Path(_raw_precalc) if Path(_raw_precalc).is_absolute() else (REPO_ROOT / _raw_precalc)
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
@@ -438,6 +440,7 @@ GEORGIA_RHYTHM_GROUPS: Dict[str, set] = {
     "PVC":  {"17338001", "284470004", "63593006", "427172004"},
 }
 GEORGIA_SHOWCASE_IDS: List[str] = ["E00021", "E00005", "E10019"]
+PTBXL_SHOWCASE_IDS: List[int] = [9, 3582, 18916, 8263, 38, 8215]
 
 _GEORGIA_META: Optional[pd.DataFrame] = None
 _GEORGIA_LOCK = threading.Lock()
@@ -1162,6 +1165,22 @@ def get_external_benchmark():
     return {"available": True, **data}
 
 
+@app.get("/nk2-audits")
+def get_nk2_audits():
+    nk2 = _read_json_if_exists(NK2_FAILURE_AUDIT_PATH)
+    noisy = _read_json_if_exists(PTBXL_NOISY_AUDIT_PATH)
+    if nk2 is not None or noisy is not None:
+        return {
+            "available":         True,
+            "nk2_failure_audit": nk2,
+            "ptbxl_noisy_audit": noisy,
+        }
+    precalc = _read_json_if_exists(PRECALC_DIR / "nk2_audits.json")
+    if precalc is not None:
+        return {"available": True, **precalc}
+    return {"available": False}
+
+
 def _list_precalc_records(
     ds: str,
     limit: int,
@@ -1200,9 +1219,15 @@ def _list_precalc_records(
         ]
     total = len(subset_recs)
     head_recs = subset_recs[:limit]
-    if ds == "georgia" and not q and (not dx or dx.upper() == "ALL") and fval in ("0_clean", "all", ""):
+    pin_list = None
+    if not q and (not dx or dx.upper() == "ALL"):
+        if ds == "georgia" and fval in ("0_clean", "all", ""):
+            pin_list = [str(rid) for rid in GEORGIA_SHOWCASE_IDS]
+        elif ds == "ptbxl" and fval in ("10", "all", ""):
+            pin_list = [str(eid) for eid in PTBXL_SHOWCASE_IDS]
+    if pin_list:
         by_id = {str(r["ecg_id"]): r for r in subset_recs}
-        pinned = [by_id[rid] for rid in GEORGIA_SHOWCASE_IDS if rid in by_id]
+        pinned = [by_id[rid] for rid in pin_list if rid in by_id]
         if pinned:
             pin_ids = {str(r["ecg_id"]) for r in pinned}
             rest = [r for r in head_recs if str(r["ecg_id"]) not in pin_ids][: max(0, limit - len(pinned))]
@@ -1295,6 +1320,12 @@ def list_records(
         subset = subset[subset.index.astype(str).str.contains(q)]
 
     sub_head = subset.iloc[:limit]
+    f_norm = str(fold).strip().lower() if fold is not None else "all"
+    if not (search and search.strip()) and (not dx or dx.upper() == "ALL") and f_norm in ("10", "all", ""):
+        pinned_ptb = [eid for eid in PTBXL_SHOWCASE_IDS if eid in subset.index]
+        if pinned_ptb:
+            rest = sub_head.loc[~sub_head.index.isin(pinned_ptb)].iloc[: max(0, limit - len(pinned_ptb))]
+            sub_head = pd.concat([subset.loc[pinned_ptb], rest])
     records = [
         {
             "ecg_id":  int(eid),

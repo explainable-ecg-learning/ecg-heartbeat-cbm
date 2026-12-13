@@ -104,16 +104,21 @@ def _select_curated_records() -> Tuple[List[int], List[str]]:
     fold10 = ptb_meta[ptb_meta["strat_fold"] == 10]
     archive = exp_app._get_soft_seg_archive()
 
-    def _ptb_valid(eid_i: int) -> bool:
+    def _ptb_pinned_ok(eid_i: int) -> bool:
         if eid_i not in fold10.index:
             return False
         if archive is not None and eid_i not in archive:
             return False
-        return bool(exp_app._load_delineation_any(eid_i, 500, 0, dataset="ptbxl").get("quality_ok", False))
+        return True
+
+    def _ptb_valid(eid_i: int) -> bool:
+        return _ptb_pinned_ok(eid_i) and bool(
+            exp_app._load_delineation_any(eid_i, 500, 0, dataset="ptbxl").get("quality_ok", False)
+        )
 
     ptb_picks: List[int] = []
-    for eid_i in (9, 8215, 65, 63, 116, 162):
-        if eid_i not in ptb_picks and _ptb_valid(eid_i):
+    for eid_i in (9, 3582, 18916, 8263, 38, 8215, 65, 63, 116, 162):
+        if eid_i not in ptb_picks and _ptb_pinned_ok(eid_i):
             ptb_picks.append(eid_i)
 
     ptb_tag_pools = {
@@ -669,6 +674,10 @@ def main() -> None:
     ext_bench_file = DATA_OUT / "external_benchmark.json"
     ext_payload = exp_app.get_external_benchmark()
     ext_bench_file.write_text(json.dumps(ext_payload, separators=(",", ":"), allow_nan=False))
+
+    nk2_audits_file = DATA_OUT / "nk2_audits.json"
+    nk2_payload = exp_app.get_nk2_audits()
+    nk2_audits_file.write_text(json.dumps(nk2_payload, separators=(",", ":"), allow_nan=False))
 
     # 5. Copy static assets & visualization figures, then rewrite index.html cleanly for static Vercel serving
     shutil.copytree(EXPLORER_DIR / "static", VERCEL_DIR / "static")
