@@ -21,11 +21,12 @@
         <span class="brand-thin">ECG Heartbeat</span> <span class="brand-bold">CBM &amp; CEM</span>
       </a>
       <nav class="primary-nav" aria-label="Story acts">
-        <a class="nav-link active" href="#signal-section" data-act="signal-section">01 Scan</a>
-        <a class="nav-link" href="#pipeline-section" data-act="pipeline-section">02 Intervene</a>
-        <a class="nav-link" href="#act-segment" data-act="act-segment">03 Segment</a>
-        <a class="nav-link" href="#dense-seg-section" data-act="dense-seg-section">04 Diagnose</a>
-        <a class="nav-link" href="#act-external" data-act="act-external">05 Georgia OOD</a>
+        <a class="nav-link active" href="#signal-section" data-act="signal-section">01 Slider CBM</a>
+        <a class="nav-link" href="#pipeline-section" data-act="pipeline-section">02 Concepts</a>
+        <span class="nav-sep" aria-hidden="true"></span>
+        <a class="nav-link" href="#act-segment" data-act="act-segment">03 Dense Seg</a>
+        <a class="nav-link" href="#dense-seg-section" data-act="dense-seg-section">04 Pathology</a>
+        <a class="nav-link" href="#figures-section" data-act="figures-section">05 Figures</a>
         <a class="nav-link" href="#benchmark-section" data-act="benchmark-section">06 Benchmarks</a>
       </nav>
       <div id="device-badge" class="badge"><span class="spinner" aria-hidden="true"></span> Loading…</div>
@@ -184,6 +185,22 @@
       </details>
     </section>
 
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- PART I (TOP): Traditional Sliding-Window Heartbeat CBM & Concepts -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="part-banner" id="part-traditional-cbm">
+      <div class="part-banner-meta">
+        <span class="part-pill">Part I · Top</span>
+        <span class="part-kicker">Traditional Window-Level Bottleneck (500 Hz · 1.0 s Slider)</span>
+      </div>
+      <div class="part-banner-title">Traditional Heartbeat CBM &amp; CEM — Sliding Window &amp; 10 Morphological Concepts</div>
+      <p class="part-banner-desc">
+        Scrub the <code>1.0s</code> window slider across the 10-second 12-lead ECG to watch the 10 wave &amp; interval
+        concepts (<code>P, Q, R, S, T, U, PR, QRS, ST, QT</code>) and Heartbeat Completeness update in lockstep, then
+        click any concept to apply a causal test-time intervention.
+      </p>
+    </div>
+
     <!-- ── Act 1: Scan the 12-Lead ECG at 500 Hz ────────────────────────── -->
     <section class="card story-act" id="signal-section">
       <div class="section-header">
@@ -218,6 +235,19 @@
 
       <div id="signal-hint" class="hint"><span class="spinner" aria-hidden="true"></span> Loading initial ECG recording…</div>
       <div id="signal-container"></div>
+
+      <!-- Traditional Heartbeat CBM Window Slider + Live 10-Concept Strip -->
+      <div id="window-slider-bar" class="window-slider-bar">
+        <div class="window-slider-row">
+          <label for="window-slider" class="window-slider-label">1.0s Window Slider</label>
+          <button id="slider-step-back" class="secondary-btn small-btn" type="button" title="Step window left (−0.10 s)">◀</button>
+          <input id="window-slider" class="window-slider-input" type="range" min="0" max="4500" step="25" value="0"
+            aria-label="Slide 1.0s heartbeat window across the 10s ECG recording" />
+          <button id="slider-step-fwd" class="secondary-btn small-btn" type="button" title="Step window right (+0.10 s)">▶</button>
+          <span id="slider-time-readout" class="window-slider-time">0.00s – 1.00s / 10.00s</span>
+        </div>
+        <div id="slider-concept-strip" class="slider-concept-strip" aria-label="Live concept activations for the selected 1.0s window"></div>
+      </div>
 
       <!-- Synchronized Window-Level Activation Timeline / Heatmap -->
       <div id="timeline-wrapper" style="display:none">
@@ -328,6 +358,23 @@
       </div>
     </section>
 
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <!-- PART II (BOTTOM): Per-Timestamp Soft-Segmentation CBM/CEM & Figures -->
+    <!-- ══════════════════════════════════════════════════════════════════ -->
+    <div class="part-banner part-banner--seg" id="part-dense-seg">
+      <div class="part-banner-meta">
+        <span class="part-pill part-pill--seg">Part II · Bottom</span>
+        <span class="part-kicker">Per-Timestamp 1D U-Net (100 Hz · 10 ms Resolution)</span>
+      </div>
+      <div class="part-banner-title">Segmentation CBM &amp; CEM — Per-Timestamp Wave Masks, Pathology &amp; Visualization Figures</div>
+      <p class="part-banner-desc">
+        Move beyond scalar window indicators to dense per-timestamp <code>wave6</code> soft-segmentation
+        (<code>DenseSoftSegCBM</code> &amp; <code>DenseSoftSegCEM</code>), calibrated boundary uncertainty
+        <code>σ(t)</code>, 5-class pathology interventions, zero-shot Georgia OOD validation, and benchmark
+        visualization figures.
+      </p>
+    </div>
+
     <!-- ── Act 3: Zooming to 10 ms — Dense Soft-Segmentation & σ(t) ──────── -->
     <section class="card story-act" id="act-segment" style="display:none">
       <div class="section-header">
@@ -339,9 +386,11 @@
       </div>
       <p class="story-lead">
         Window-level indicators tell us <em>whether</em> a wave exists, not <em>where</em> it starts or ends. A 1D U-Net
-        maps all 12 leads at <code>100 Hz</code> (<code>10 ms</code> steps) to a 6-class probability simplex
-        <code>[P, PQ, QRS, ST, T, TP]</code> supervised on Zenodo 7610236 (ECGdeli U-Net), paired with heteroscedastic +
-        MC-Dropout boundary uncertainty <code>σ(t)</code> peaking <code>2.23×</code> higher at wave onsets and offsets.
+        maps all 12 leads at <code>100 Hz</code> (<code>10 ms</code> steps) to a mutually exclusive 6-class probability
+        simplex <code>[P, PQ, QRS, ST, T, TP (Blank/BG)]</code>—where <code>TP</code> explicitly captures the blank
+        isoelectric background between heartbeats so probabilities sum to <code>1.0</code> everywhere—supervised on
+        Zenodo 7610236 (ECGdeli U-Net), paired with heteroscedastic + MC-Dropout boundary uncertainty <code>σ(t)</code>
+        peaking <code>2.23×</code> higher at wave onsets and offsets.
       </p>
 
       <div id="seg-controls-bar" class="seg-controls-bar">
@@ -359,6 +408,10 @@
           <option value="cem_vs_cbm">Dense CEM (solid) vs. Dense CBM (dashed)</option>
           <option value="gt_only">Zenodo / ECGdeli GT Only</option>
         </select>
+        <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer"
+          title="Show the TP (Blank / Background) concept covering the isoelectric gap between heartbeats">
+          <input id="seg-show-bg" type="checkbox" checked /> Blank/BG (TP)
+        </label>
         <label class="ml" style="display:inline-flex;align-items:center;gap:0.3rem;cursor:pointer">
           <input id="seg-show-unc" type="checkbox" checked /> Boundary Uncertainty σ(t)
         </label>
@@ -496,6 +549,109 @@
       <div id="external-comparison-table" style="margin-top:0.85rem"></div>
     </section>
 
+    <!-- ── Act 5b: Visualization Figures (Segmentation CBM/CEM & Window Studies) -->
+    <section class="card story-act" id="figures-section">
+      <div class="section-header">
+        <h2 class="cv-heading">
+          <span class="act-num">05b</span> Visualization Figures: Segmentation CBM / CEM &amp; Clinical Studies
+          <span class="meta-label">Click any figure to inspect full resolution</span>
+        </h2>
+        <div class="tab-group" id="figure-filter-tabs" role="tablist" aria-label="Filter visualization figures">
+          <button class="tab-btn active" type="button" data-fig-group="seg">Segmentation CBM / CEM (4)</button>
+          <button class="tab-btn" type="button" data-fig-group="window">Window CBM / CEM (2)</button>
+          <button class="tab-btn" type="button" data-fig-group="all">All Figures (6)</button>
+        </div>
+      </div>
+      <p class="story-lead">
+        Publication-ready visual comparisons generated directly from the PTB-XL Test Fold 10 (<code>2,198</code>
+        records) and zero-shot Georgia 12-Lead (<code>8,770</code> clean records) evaluation suites.
+      </p>
+
+      <div id="seg-figures-gallery" class="figures-grid">
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Per-Timestamp Dense Soft-Segmentation CBM vs CEM figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/dense_softseg_cbm_vs_cem.png" loading="lazy"
+              alt="100 Hz per-timestamp wave6 soft masks predicted by DenseSoftSegCEM and DenseSoftSegCBM against Zenodo 7610236 ground truth with boundary uncertainty" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Dense Soft-Segmentation CBM vs. CEM &amp; Boundary Uncertainty σ(t)</div>
+            <p>100 Hz (10 ms) per-timestamp <code>wave6</code> masks (<code>P, PQ, QRS, ST, T</code>) against Zenodo
+              7610236 GT, with aleatoric + epistemic boundary uncertainty <code>σ(t)</code> peaking sharply at wave
+              onsets and offsets.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Per-Wave Segmentation Comparison Across Model Families figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/segmentation_comparison.png" loading="lazy"
+              alt="Per-wave Hard Dice comparison across 3 seeds and soft-mask KL divergence versus segmentation error detection AUROC" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Per-Wave Segmentation Dice, KL Divergence &amp; Error Detection (3 Seeds)</div>
+            <p>Gradient-isolated <code>DenseCBM (Detached)</code> leads across all 6 segments (<code>0.9472</code>
+              Macro-Dice), while <code>DenseCEM</code> achieves top error-detection AUROC (<code>0.8884</code>) and
+              <code>2.23×</code> boundary/interior <code>σ</code> contrast.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Challenging Clinical ECGs AFIB Bundle Branch Block and Acute MI figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/clinical_ecgs_dense.png" loading="lazy"
+              alt="Unseen Fold-10 clinical recordings AFIB, CLBBB/CRBBB, and AMI/IMI showing window CEM and 100 Hz DenseSoftSegCEM wave masks and 5-class pathology probabilities" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Challenging Clinical ECGs: AFIB, Bundle Branch Block &amp; Acute MI</div>
+            <p>Unseen Fold-10 clinical cases pairing window-level CEM P-wave &amp; completeness tracking (left) with
+              100 Hz <code>DenseSoftSegCEM</code> wave masks and 5-class pathology probabilities (right).</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card" data-fig-group="seg" tabindex="0" role="button"
+          aria-label="Inspect Zero-Shot External Validation on Georgia 12-Lead ECG figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/external_georgia_segmentation.png" loading="lazy"
+              alt="Zero-shot external validation on Georgia 12-Lead ECG showing Lead-II wave bands, NeuroKit2 fiducials, DenseCEM boundary uncertainty, and clinical interval separation" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Zero-Shot External Validation on Georgia 12-Lead ECG (8,770 Records)</div>
+            <p>Lead-II zooms (<code>NSR, RBBB|AF, LBBB</code>) with zero-shot wave bands &amp; boundary
+              <code>σ(t)</code> alongside PTB-XL vs. Georgia NK2 peak F1 and clinical <code>QRS / PR / QT</code>
+              interval separation.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
+          aria-label="Inspect Window-Level CBM vs CEM Sliding-Window Activations figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/window_cbm_vs_cem.png" loading="lazy"
+              alt="PTB-XL Test Record 9 waveform, Zenodo soft masks, sliding-window QRS ST QT activations, and heartbeat completeness timeline for CBM vs CEM" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Window-Level CBM vs. CEM Sliding-Window Activations (PTB-XL #9)</div>
+            <p>12-lead ECG waveform, Zenodo 7610236 soft masks, sliding-window interval activations (<code>QRS, ST,
+                QT</code>), and heartbeat completeness timeline for <code>cbm_softseg</code> vs.
+              <code>cem_softseg</code>.</p>
+          </figcaption>
+        </figure>
+
+        <figure class="figure-card is-hidden" data-fig-group="window" tabindex="0" role="button"
+          aria-label="Inspect Window-Level Concept Intervention Curves and Learned Importance figure">
+          <div class="figure-img-wrap">
+            <img src="/assets/window_interventions.png" loading="lazy"
+              alt="Uncertainty-guided versus random test-time concept intervention curves across 50,508 Fold-10 sliding windows and learned classifier weights" />
+          </div>
+          <figcaption class="figure-caption">
+            <div class="figure-title">Window Concept Intervention Curves &amp; Learned Concept Importance</div>
+            <p>Uncertainty-guided vs. random test-time intervention curves across <code>50,508</code> Fold-10 sliding
+              windows (left) and learned relative concept-to-task weights (right).</p>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+
     <!-- ── Act 6: Full-Dataset Benchmarks & Takeaways ────────────────────── -->
     <section class="card story-act" id="benchmark-section">
       <div class="section-header">
@@ -571,6 +727,20 @@
       </div>
     </footer>
   </main>
+
+  <!-- Full-resolution Visualization Figure Lightbox -->
+  <div id="figure-lightbox" class="figure-lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div class="figure-lightbox-dialog">
+      <div class="figure-lightbox-head">
+        <div id="lightbox-title" class="figure-lightbox-title"></div>
+        <button id="lightbox-close-btn" class="secondary-btn small-btn" type="button" aria-label="Close figure preview">✕ Close</button>
+      </div>
+      <div class="figure-lightbox-body">
+        <img id="lightbox-img" src="" alt="" />
+        <p id="lightbox-caption" class="figure-lightbox-caption"></p>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/vendor/d3.v7.min.js"></script>
   <script src="/static/main.js"></script>

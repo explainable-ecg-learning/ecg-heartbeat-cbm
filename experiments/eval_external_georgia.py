@@ -22,9 +22,10 @@ Outputs:
 
 from __future__ import annotations
 
+import argparse
 import ast
 import json
-import os
+import math
 import sys
 import time
 import warnings
@@ -40,7 +41,6 @@ import wfdb
 import yaml
 from scipy.stats import mannwhitneyu, pearsonr
 from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
-from torch.utils.data import DataLoader
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DIR = REPO_ROOT / "src"
@@ -52,7 +52,6 @@ from data import (
     bandpass_filter,
     delineate_record,
     extract_beats,
-    z_normalize,
 )
 from dense_seg import (
     SUPERCLASS_NAMES,
@@ -71,12 +70,12 @@ from models import build_model
 from soft_seg import SHARED_CONCEPT_INDICES
 from utils import set_seed
 
-DENSE_RUNS: List[Tuple[str, str]] = [
-    ("dense_cbm_detached_s42", "DenseCBM (Detached)"),
-    ("dense_cbm_joint_s42",    "DenseCBM (Joint)"),
-    ("dense_cem_s42",          "DenseCEM"),
-    ("dense_multitask_s42",    "DenseMultiTask"),
-    ("dense_blackbox_s42",     "DenseBlackBox"),
+DENSE_FAMILIES: List[Tuple[str, str]] = [
+    ("dense_cbm_detached", "DenseCBM (Detached)"),
+    ("dense_cbm_joint",    "DenseCBM (Joint)"),
+    ("dense_cem",          "DenseCEM"),
+    ("dense_multitask",    "DenseMultiTask"),
+    ("dense_blackbox",     "DenseBlackBox"),
 ]
 
 WINDOW_RUNS: List[Tuple[str, str]] = [
@@ -434,15 +433,32 @@ def _extract_georgia_windows_worker(args: Tuple[str, int]) -> List[Tuple[np.ndar
 # Main Orchestrator
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _mean_std(vals: List[float]) -> Dict[str, float]:
+    clean = [float(v) for v in vals if np.isfinite(v)]
+    if not clean:
+        return {"mean": float("nan"), "std": float("nan")}
+    return {
+        "mean": float(np.mean(clean)),
+        "std":  float(np.std(clean, ddof=1)) if len(clean) > 1 else 0.0,
+    }
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Zero-shot external evaluation on Georgia 12-Lead ECG")
+    parser.add_argument("--seeds", type=str, default="42,43,44", help="Comma-separated dense model seeds for variance")
+    parser.add_argument("--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu")
+    args = parser.parse_args()
+
+    seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
+    primary_seed = seeds[0]
     t_start = time.perf_counter()
     set_seed(42)
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    if torch.cuda.is_available():
+    device = args.device
+    if device.startswith("cuda") and torch.cuda.is_available():
         torch.backends.cuda.matmul.allow_tf32 = True
         torch.backends.cudnn.allow_tf32 = True
         torch.backends.cudnn.benchmark = True
-    print(f"=== Georgia 12-Lead ECG Zero-Shot Evaluation (device={device}) ===")
+    print(f"=== Georgia 12-Lead ECG Zero-Shot Evaluation (device={device}, seeds={seeds}) ===")
 
     # ── Load PTB-XL Fold 10 cache & reference metadata ───────────────────────
     ptb_test = np.load(PTBXL_TEST_NPZ)
@@ -487,6 +503,7 @@ def main() -> None:
 
     models: Dict[str, torch.nn.Module] = {}
     cls_seqs: Dict[str, np.ndarray] = {}
+    seed_entries: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {fam: [] for fam, _ in DENSE_FAMILIES}
     suite1: Dict[str, Any] = {
         "n_records": int(n_clean),
         "ptbxl_fold10_ref_duty": ptb_ref_duty,
@@ -502,103 +519,151 @@ def main() -> None:
             "superclasses": {name: int(pathology[:, i].sum()) for i, name in enumerate(SUPERCLASS_NAMES)},
         },
         "models": {},
+        "seed_runs": {},
+        "multiseed": {},
     }
 
     with ProcessPoolExecutor(max_workers=16) as proc_pool:
-        for run_name, display_name in DENSE_RUNS:
-            model = _load_dense_model(run_name, device)
-            models[run_name] = model
-            has_seg = (run_name != "dense_blackbox_s42")
-            inf = _infer_dense_batched(model, signals, device=device, batch_size=256, return_seg=has_seg)
-            tp = inf["task_probs"]
+        for fam, display_name in DENSE_FAMILIES:
+            for s in seeds:
+                run_name = f"{fam}_s{s}"
+                if not (REPO_ROOT / "models" / run_name / "checkpoints" / "best_model.pt").exists():
+                    continue
+                model = _load_dense_model(run_name, device)
+                has_seg = (fam != "dense_blackbox")
+                inf = _infer_dense_batched(model, signals, device=device, batch_size=256, return_seg=has_seg)
+                tp = inf["task_probs"]
 
-            # Pathology zero-shot AUROC + ECE/Brier
-            per_cls_auc = {}
-            aucs_5 = []
-            aucs_4 = []
-            for c, cname in enumerate(SUPERCLASS_NAMES):
-                yt = pathology[:, c]
-                n_pos = int(yt.sum())
-                auc = float(roc_auc_score(yt, tp[:, c])) if len(np.unique(yt)) >= 2 else float("nan")
-                per_cls_auc[cname] = {"auroc": auc, "n_pos": n_pos}
-                if np.isfinite(auc):
-                    aucs_5.append(auc)
-                    if cname != "MI":
-                        aucs_4.append(auc)
-            pure_mi_auc = float(roc_auc_score(pure_mi_y, tp[:, 1])) if len(np.unique(pure_mi_y)) >= 2 else float("nan")
-            ece, brier = _multilabel_ece_brier(tp, pathology)
+                # Pathology zero-shot AUROC + ECE/Brier
+                per_cls_auc = {}
+                aucs_5 = []
+                aucs_4 = []
+                for c, cname in enumerate(SUPERCLASS_NAMES):
+                    yt = pathology[:, c]
+                    n_pos = int(yt.sum())
+                    auc = float(roc_auc_score(yt, tp[:, c])) if len(np.unique(yt)) >= 2 else float("nan")
+                    per_cls_auc[cname] = {"auroc": auc, "n_pos": n_pos}
+                    if np.isfinite(auc):
+                        aucs_5.append(auc)
+                        if cname != "MI":
+                            aucs_4.append(auc)
+                pure_mi_auc = float(roc_auc_score(pure_mi_y, tp[:, 1])) if len(np.unique(pure_mi_y)) >= 2 else float("nan")
+                ece, brier = _multilabel_ece_brier(tp, pathology)
 
-            m_entry: Dict[str, Any] = {
-                "display_name": display_name,
-                "pathology": {
-                    "macro_auroc_5": float(np.mean(aucs_5)),
-                    "macro_auroc_4_ex_mi": float(np.mean(aucs_4)),
-                    "per_class": per_cls_auc,
-                    "pure_mi_auroc": pure_mi_auc,
-                    "ece": float(ece),
-                    "brier": float(brier),
-                },
-            }
-
-            if has_seg:
-                cseq = inf["cls_seq"]
-                cls_seqs[run_name] = cseq
-                rows = list(proc_pool.map(_extract_intervals_worker, cseq, chunksize=64))
-
-                duty_means = {
-                    name: float(np.mean([r["duty_cycles"][name] for r in rows])) for name in WAVE6_NAMES
-                }
-                canon_rate = float(np.mean([r["canonical_transition_rate"] for r in rows]))
-                strict_rate = float(np.mean([r["strict_forward_transition_rate"] for r in rows]))
-
-                pred_hr = np.array([r["pred_hr_bpm"] for r in rows], dtype=np.float64)
-                valid_hr = np.isfinite(pred_hr) & np.isfinite(est_hr) & (est_hr >= 30.0) & (est_hr <= 220.0)
-                hr_diff = np.abs(pred_hr[valid_hr] - est_hr[valid_hr])
-                hr_r, _ = pearsonr(pred_hr[valid_hr], est_hr[valid_hr])
-
-                p_duty = np.array([r["duty_cycles"]["P"] for r in rows], dtype=np.float64)
-                p_frac = np.array([r["p_present_beat_frac"] for r in rows], dtype=np.float64)
-                qrs_ms = np.array([r["qrs_ms"] for r in rows], dtype=np.float64)
-                pr_ms = np.array([r["pr_ms"] for r in rows], dtype=np.float64)
-                qt_ms = np.array([r["qt_ms"] for r in rows], dtype=np.float64)
-
-                m_entry["segmentation"] = {
-                    "hard_duty": duty_means,
-                    "soft_duty": {name: float(v) for name, v in zip(WAVE6_NAMES, inf["soft_duty"])},
-                    "canonical_transition_rate": canon_rate,
-                    "strict_forward_transition_rate": strict_rate,
-                    "hr_agreement": {
-                        "n_valid": int(valid_hr.sum()),
-                        "coverage": float(valid_hr.mean()),
-                        "mae_bpm": float(np.mean(hr_diff)),
-                        "median_ae_bpm": float(np.median(hr_diff)),
-                        "pearson_r": float(hr_r),
-                        "within_5bpm": float(np.mean(hr_diff <= 5.0)),
-                    },
-                    "clinical_morphology": {
-                        "af_vs_nsr_p_duty": _cohort_stat_pair(p_duty, mask_af, mask_nsr, higher_is_pos=False),
-                        "af_vs_nsr_p_beat_frac": _cohort_stat_pair(p_frac, mask_af, mask_nsr, higher_is_pos=False),
-                        "lbbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_lbbb, mask_nsr, higher_is_pos=True),
-                        "rbbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_rbbb, mask_nsr, higher_is_pos=True),
-                        "bbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_bbb, mask_nsr, higher_is_pos=True),
-                        "iavb_vs_nsr_pr_ms": _cohort_stat_pair(pr_ms, mask_iavb, mask_nsr, higher_is_pos=True),
-                        "lqt_vs_nsr_qt_ms": _cohort_stat_pair(qt_ms, mask_lqt, mask_nsr, higher_is_pos=True),
+                m_entry: Dict[str, Any] = {
+                    "display_name": display_name,
+                    "pathology": {
+                        "macro_auroc_5": float(np.mean(aucs_5)),
+                        "macro_auroc_4_ex_mi": float(np.mean(aucs_4)),
+                        "per_class": per_cls_auc,
+                        "pure_mi_auroc": pure_mi_auc,
+                        "ece": float(ece),
+                        "brier": float(brier),
                     },
                 }
 
-            suite1["models"][run_name] = m_entry
-            print(
-                f"  - {display_name:20s}: Path4={m_entry['pathology']['macro_auroc_4_ex_mi']:.4f} "
-                + (
-                    f"| Canon={m_entry['segmentation']['canonical_transition_rate']*100:.2f}% "
-                    f"| HR MAE={m_entry['segmentation']['hr_agreement']['mae_bpm']:.2f} bpm "
-                    f"(r={m_entry['segmentation']['hr_agreement']['pearson_r']:.3f})"
-                    if has_seg else "(No seg)"
+                if has_seg:
+                    cseq = inf["cls_seq"]
+                    if s == primary_seed:
+                        cls_seqs[run_name] = cseq
+                    rows = list(proc_pool.map(_extract_intervals_worker, cseq, chunksize=64))
+
+                    duty_means = {
+                        name: float(np.mean([r["duty_cycles"][name] for r in rows])) for name in WAVE6_NAMES
+                    }
+                    canon_rate = float(np.mean([r["canonical_transition_rate"] for r in rows]))
+                    strict_rate = float(np.mean([r["strict_forward_transition_rate"] for r in rows]))
+
+                    pred_hr = np.array([r["pred_hr_bpm"] for r in rows], dtype=np.float64)
+                    valid_hr = np.isfinite(pred_hr) & np.isfinite(est_hr) & (est_hr >= 30.0) & (est_hr <= 220.0)
+                    hr_diff = np.abs(pred_hr[valid_hr] - est_hr[valid_hr])
+                    hr_r, _ = pearsonr(pred_hr[valid_hr], est_hr[valid_hr])
+
+                    p_duty = np.array([r["duty_cycles"]["P"] for r in rows], dtype=np.float64)
+                    p_frac = np.array([r["p_present_beat_frac"] for r in rows], dtype=np.float64)
+                    qrs_ms = np.array([r["qrs_ms"] for r in rows], dtype=np.float64)
+                    pr_ms = np.array([r["pr_ms"] for r in rows], dtype=np.float64)
+                    qt_ms = np.array([r["qt_ms"] for r in rows], dtype=np.float64)
+
+                    m_entry["segmentation"] = {
+                        "hard_duty": duty_means,
+                        "soft_duty": {name: float(v) for name, v in zip(WAVE6_NAMES, inf["soft_duty"])},
+                        "canonical_transition_rate": canon_rate,
+                        "strict_forward_transition_rate": strict_rate,
+                        "hr_agreement": {
+                            "n_valid": int(valid_hr.sum()),
+                            "coverage": float(valid_hr.mean()),
+                            "mae_bpm": float(np.mean(hr_diff)),
+                            "median_ae_bpm": float(np.median(hr_diff)),
+                            "pearson_r": float(hr_r),
+                            "within_5bpm": float(np.mean(hr_diff <= 5.0)),
+                        },
+                        "clinical_morphology": {
+                            "af_vs_nsr_p_duty": _cohort_stat_pair(p_duty, mask_af, mask_nsr, higher_is_pos=False),
+                            "af_vs_nsr_p_beat_frac": _cohort_stat_pair(p_frac, mask_af, mask_nsr, higher_is_pos=False),
+                            "lbbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_lbbb, mask_nsr, higher_is_pos=True),
+                            "rbbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_rbbb, mask_nsr, higher_is_pos=True),
+                            "bbb_vs_nsr_qrs_ms": _cohort_stat_pair(qrs_ms, mask_bbb, mask_nsr, higher_is_pos=True),
+                            "iavb_vs_nsr_pr_ms": _cohort_stat_pair(pr_ms, mask_iavb, mask_nsr, higher_is_pos=True),
+                            "lqt_vs_nsr_qt_ms": _cohort_stat_pair(qt_ms, mask_lqt, mask_nsr, higher_is_pos=True),
+                        },
+                    }
+
+                suite1["seed_runs"][run_name] = m_entry
+                seed_entries[fam].append((s, m_entry))
+                if s == primary_seed:
+                    models[run_name] = model
+                    suite1["models"][run_name] = m_entry
+                else:
+                    del model
+
+                print(
+                    f"  - {run_name:24s}: Path4={m_entry['pathology']['macro_auroc_4_ex_mi']:.4f} "
+                    + (
+                        f"| Canon={m_entry['segmentation']['canonical_transition_rate']*100:.2f}% "
+                        f"| HR MAE={m_entry['segmentation']['hr_agreement']['mae_bpm']:.2f} bpm "
+                        f"(r={m_entry['segmentation']['hr_agreement']['pearson_r']:.3f})"
+                        if has_seg else "(No seg)"
+                    )
                 )
-            )
+
+    for fam, display_name in DENSE_FAMILIES:
+        items = seed_entries.get(fam, [])
+        if not items:
+            continue
+        ms_entry: Dict[str, Any] = {
+            "display_name": display_name,
+            "seeds": [s for s, _ in items],
+            "n_seeds": len(items),
+            "pathology": {
+                "macro_auroc_4_ex_mi": _mean_std([e["pathology"]["macro_auroc_4_ex_mi"] for _, e in items]),
+                "macro_auroc_5":       _mean_std([e["pathology"]["macro_auroc_5"] for _, e in items]),
+                "ece":                 _mean_std([e["pathology"]["ece"] for _, e in items]),
+                "brier":               _mean_std([e["pathology"]["brier"] for _, e in items]),
+                "per_class": {
+                    cname: _mean_std([e["pathology"]["per_class"][cname]["auroc"] for _, e in items])
+                    for cname in SUPERCLASS_NAMES
+                },
+            },
+        }
+        if "segmentation" in items[0][1]:
+            ms_entry["segmentation"] = {
+                "canonical_transition_rate": _mean_std([e["segmentation"]["canonical_transition_rate"] for _, e in items]),
+                "hr_mae_bpm":                _mean_std([e["segmentation"]["hr_agreement"]["mae_bpm"] for _, e in items]),
+                "lbbb_qrs_auroc":            _mean_std([e["segmentation"]["clinical_morphology"]["lbbb_vs_nsr_qrs_ms"]["auroc"] for _, e in items]),
+                "rbbb_qrs_auroc":            _mean_std([e["segmentation"]["clinical_morphology"]["rbbb_vs_nsr_qrs_ms"]["auroc"] for _, e in items]),
+                "iavb_pr_auroc":             _mean_std([e["segmentation"]["clinical_morphology"]["iavb_vs_nsr_pr_ms"]["auroc"] for _, e in items]),
+                "lqt_qt_auroc":              _mean_std([e["segmentation"]["clinical_morphology"]["lqt_vs_nsr_qt_ms"]["auroc"] for _, e in items]),
+            }
+        suite1["multiseed"][fam] = ms_entry
 
     # Cross-model segmentation agreement across 8.77M Georgia timestamps
-    seg_names = [r for r, _ in DENSE_RUNS if r != "dense_blackbox_s42"]
+    primary_runs = [
+        (f"{fam}_s{primary_seed}", disp)
+        for fam, disp in DENSE_FAMILIES
+        if f"{fam}_s{primary_seed}" in models
+    ]
+    seg_names = [r for r, _ in primary_runs if not r.startswith("dense_blackbox")]
     agreement_matrix: Dict[str, Dict[str, Dict[str, float]]] = {}
     for a in seg_names:
         agreement_matrix[a] = {}
@@ -617,7 +682,10 @@ def main() -> None:
     suite1["cross_model_agreement"] = agreement_matrix
 
     # ── Curate 3 Clinical Showcase Records (NSR, AF, LBBB) & Save NPZ ────────
-    _save_showcase_records(df_clean, signals, cls_seqs, models, device, mask_nsr, mask_af, mask_lbbb, est_hr)
+    _save_showcase_records(
+        df_clean, signals, cls_seqs, models, device, mask_nsr, mask_af, mask_lbbb, est_hr,
+        primary_seed=primary_seed,
+    )
 
     # ── Suite 2: NeuroKit2 500 Hz DWT Benchmark (Georgia n=1,000 vs PTB-XL n=500)
     print("\n[Suite 2] Running NeuroKit2 500 Hz DWT benchmark (Georgia n=1,000 vs PTB-XL Fold-10 n=500)...")
@@ -655,8 +723,8 @@ def main() -> None:
         "ptbxl_n_delineated": int(sum(x is not None for x in ptb_nk2)),
         "models": {},
     }
-    for run_name, display_name in DENSE_RUNS:
-        if run_name == "dense_blackbox_s42":
+    for run_name, display_name in primary_runs:
+        if run_name.startswith("dense_blackbox"):
             continue
         ptb_inf = _infer_dense_batched(models[run_name], ptb_sig_sub, device=device, batch_size=128, return_seg=True)
         ga_cseq_sub = cls_seqs[run_name][ga_idx]
@@ -694,8 +762,8 @@ def main() -> None:
         "n_severe": int(len(sig_sev_u)),
         "models": {},
     }
-    for run_name, display_name in DENSE_RUNS:
-        if run_name == "dense_blackbox_s42":
+    for run_name, display_name in primary_runs:
+        if run_name.startswith("dense_blackbox"):
             continue
         m = models[run_name]
         u_ptb = _eval_uncertainty_subset(m, ptb_sig_sub, device, sub_bs=32)
@@ -795,8 +863,17 @@ def main() -> None:
         "suite4_window_500hz_zeroshot": suite4,
         "elapsed_seconds": float(time.perf_counter() - t_start),
     }
+    def _sanitize_json(obj: Any) -> Any:
+        if isinstance(obj, float):
+            return obj if math.isfinite(obj) else None
+        if isinstance(obj, dict):
+            return {str(k): _sanitize_json(v) for k, v in obj.items()}
+        if isinstance(obj, (list, tuple)):
+            return [_sanitize_json(v) for v in obj]
+        return obj
+
     OUT_JSON.parent.mkdir(parents=True, exist_ok=True)
-    OUT_JSON.write_text(json.dumps(payload, indent=2))
+    OUT_JSON.write_text(json.dumps(_sanitize_json(payload), indent=2, allow_nan=False))
     print(f"\nSaved evaluation report → {OUT_JSON} (total time {time.perf_counter() - t_start:.1f}s)")
 
 
@@ -810,9 +887,12 @@ def _save_showcase_records(
     mask_af: np.ndarray,
     mask_lbbb: np.ndarray,
     est_hr: np.ndarray,
+    primary_seed: int = 42,
 ) -> None:
     """Select 3 representative clean Georgia ECGs (NSR, AF, LBBB) & save masks/uncertainty."""
-    cbm_seq = cls_seqs["dense_cbm_detached_s42"]
+    cbm_key = f"dense_cbm_detached_s{primary_seed}"
+    cem_key = f"dense_cem_s{primary_seed}"
+    cbm_seq = cls_seqs[cbm_key]
 
     def _pick_best(cand_mask: np.ndarray, criterion: str) -> int:
         idxs = np.flatnonzero(cand_mask)
@@ -850,8 +930,8 @@ def _save_showcase_records(
     sel_idx = [picks["nsr"], picks["af"], picks["lbbb"]]
     xb = torch.from_numpy(signals[sel_idx]).to(device)
     with torch.no_grad():
-        unc_cbm = models["dense_cbm_detached_s42"].predict_with_uncertainty(xb, n_mc_epistemic=12, n_mc_aleatoric=16, use_bf16=True)
-        unc_cem = models["dense_cem_s42"].predict_with_uncertainty(xb, n_mc_epistemic=12, n_mc_aleatoric=16, use_bf16=True)
+        unc_cbm = models[cbm_key].predict_with_uncertainty(xb, n_mc_epistemic=12, n_mc_aleatoric=16, use_bf16=True)
+        unc_cem = models[cem_key].predict_with_uncertainty(xb, n_mc_epistemic=12, n_mc_aleatoric=16, use_bf16=True)
 
     # Also run NK2 on the 3 raw 500 Hz Lead II signals for overlay dots
     nk_p = np.full((3, 30), -1.0, dtype=np.float32)

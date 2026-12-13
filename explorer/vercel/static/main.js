@@ -208,6 +208,20 @@ function _evalStaticWindowInfer(sw, head, ni, interventions, includeEpistemic = 
   };
 }
 
+const _BG_ALIASES = new Set(["TP", "BG", "BACKGROUND", "BLANK", "BASELINE", "ISOELECTRIC"]);
+function _resolveDenseConceptAlias(name, cNames) {
+  if (!name || !Array.isArray(cNames)) return name;
+  if (cNames.includes(name)) return name;
+  const up = String(name).trim().toUpperCase();
+  const ci = cNames.find(c => c.toUpperCase() === up);
+  if (ci) return ci;
+  if (_BG_ALIASES.has(up)) return cNames.find(c => c.toUpperCase() === "TP") || name;
+  return name;
+}
+function _denseConceptShortLabel(name) {
+  return String(name).toUpperCase() === "TP" ? "TP (BG)" : name;
+}
+
 function _buildStaticDenseEntry(rec, modelId, includeEpistemic, intMode, intConcepts, intSpan = null) {
   const de = rec.dense?.[modelId];
   if (!de) return null;
@@ -264,25 +278,52 @@ function _buildStaticDenseEntry(rec, modelId, includeEpistemic, intMode, intConc
         stdLine[t] = 0;
       }
     } else if ((mode === "ablate" || mode === "force") && intConcepts?.length) {
-      const target = intConcepts[0];
-      const ikey = `${mode}:${target}`;
-      if (binIdx >= 0 && de.interventions_win?.[ikey]?.[binIdx]) {
-        patho = _mapWinPatho(de.interventions_win[ikey][binIdx]);
-      } else if (de.interventions?.[ikey]) {
-        patho = { ...de.interventions[ikey] };
-      }
-      if (mode === "ablate" && cpOut[target]) {
-        for (let t = lo; t < hi; t++) {
-          cpOut[target][t] = 0.0;
-          let sum = 0.0;
-          cNames.forEach(n => { sum += cpOut[n][t]; });
-          const denom = Math.max(1e-6, sum);
-          cNames.forEach(n => { cpOut[n][t] = Number((cpOut[n][t] / denom).toFixed(3)); });
-          if (csOut?.[target]) csOut[target][t] = 0.0;
+      const targets = [];
+      intConcepts.forEach(rawC => {
+        const resC = _resolveDenseConceptAlias(rawC, cNames);
+        if (resC && cpOut[resC] && !targets.includes(resC)) targets.push(resC);
+      });
+      if (targets.length === 1) {
+        const ikey = `${mode}:${targets[0]}`;
+        if (binIdx >= 0 && de.interventions_win?.[ikey]?.[binIdx]) {
+          patho = _mapWinPatho(de.interventions_win[ikey][binIdx]);
+        } else if (de.interventions?.[ikey]) {
+          patho = { ...de.interventions[ikey] };
         }
-      } else if (mode === "force" && cpOut[target]) {
+      }
+      if (mode === "ablate" && targets.length) {
+        const targetSet = new Set(targets);
+        const nonTargets = cNames.filter(n => !targetSet.has(n));
+        const bgName = _resolveDenseConceptAlias("TP", cNames);
         for (let t = lo; t < hi; t++) {
-          cNames.forEach(n => { cpOut[n][t] = n === target ? 1.0 : 0.0; });
+          targets.forEach(tgt => {
+            cpOut[tgt][t] = 0.0;
+            if (csOut?.[tgt]) csOut[tgt][t] = 0.0;
+          });
+          let sum = 0.0;
+          nonTargets.forEach(n => { sum += cpOut[n][t]; });
+          if (sum > 1e-6) {
+            nonTargets.forEach(n => { cpOut[n][t] = Number((cpOut[n][t] / sum).toFixed(3)); });
+          } else if (bgName && nonTargets.includes(bgName) && cpOut[bgName]) {
+            nonTargets.forEach(n => { cpOut[n][t] = n === bgName ? 1.0 : 0.0; });
+          } else if (nonTargets.length) {
+            const unif = Number((1.0 / nonTargets.length).toFixed(3));
+            nonTargets.forEach(n => { cpOut[n][t] = unif; });
+          } else if (cNames.length) {
+            const unifAll = Number((1.0 / cNames.length).toFixed(3));
+            cNames.forEach(n => { cpOut[n][t] = unifAll; });
+          }
+          if (csOut && cNames.length) {
+            let csSum = 0.0;
+            cNames.forEach(n => { csSum += csOut[n]?.[t] || 0.0; });
+            stdLine[t] = Number((csSum / cNames.length).toFixed(4));
+          }
+        }
+      } else if (mode === "force" && targets.length) {
+        const targetSet = new Set(targets);
+        const forceVal = Number((1.0 / targets.length).toFixed(3));
+        for (let t = lo; t < hi; t++) {
+          cNames.forEach(n => { cpOut[n][t] = targetSet.has(n) ? forceVal : 0.0; });
           if (csOut) cNames.forEach(n => { csOut[n][t] = 0.0; });
           stdLine[t] = 0.0;
         }
@@ -1358,7 +1399,8 @@ function renderSegmentedSignal() {
     .call(d3.axisLeft(yScale).ticks(4));
 
   // Background wave-segmentation shading aligned with 100 Hz soft-seg curves below
-  const segPalette = { P: "#2b5b84", PQ: "#2a7f8e", QRS: "#b83b2a", ST: "#9e4268", T: "#2d7a56" };
+  const showBg     = document.getElementById("seg-show-bg")?.checked ?? true;
+  const segPalette = { P: "#2b5b84", PQ: "#2a7f8e", QRS: "#b83b2a", ST: "#9e4268", T: "#2d7a56", TP: "#5c6166" };
   const spanCols   = ["#2b5b84", "#2a7f8e", "#b83b2a", "#9e4268", "#2d7a56"];
   const hasSegProbs = obj => Boolean(obj && obj.has_seg !== false && obj.concept_probs);
   let segSrc = null, segSpans = null, segSr = 100;
@@ -1367,18 +1409,18 @@ function renderSegmentedSignal() {
       ? state.denseData
       : (hasSegProbs(state.denseData.compare) && state.denseData.compare.model_type === "dense_cem" ? state.denseData.compare : null);
     segSrc   = src?.concept_probs || null;
-    segSpans = !state.denseIntMode ? (src?.seg_spans || null) : null;
+    segSpans = (!state.denseIntMode && !showBg) ? (src?.seg_spans || null) : null;
     segSr    = state.denseData.sampling_rate || 100;
   } else if (state.ecgSegOverlay === "dense_cbm" && state.denseData) {
     const src = (hasSegProbs(state.denseData) && state.denseData.model_type === "dense_cbm")
       ? state.denseData
       : (hasSegProbs(state.denseData.compare) && state.denseData.compare.model_type === "dense_cbm" ? state.denseData.compare : null);
     segSrc   = src?.concept_probs || null;
-    segSpans = !state.denseIntMode ? (src?.seg_spans || null) : null;
+    segSpans = (!state.denseIntMode && !showBg) ? (src?.seg_spans || null) : null;
     segSr    = state.denseData.sampling_rate || 100;
   } else if (state.ecgSegOverlay === "zenodo") {
     segSrc   = state.denseData?.gt_probs || state.softSeg;
-    segSpans = !state.denseIntMode ? (state.denseData?.gt_spans || null) : null;
+    segSpans = (!state.denseIntMode && !showBg) ? (state.denseData?.gt_spans || null) : null;
     segSr    = state.softSeg?.sampling_rate || 100;
   }
   const scaleSeg = sr / segSr;
@@ -1393,7 +1435,8 @@ function renderSegmentedSignal() {
         .attr("fill", spanCols[wIdx]).attr("opacity", 0.16);
     }
   } else if (segSrc) {
-    const keys = ["P", "PQ", "QRS", "ST", "T"].filter(k => Array.isArray(segSrc[k]) && segSrc[k].length);
+    const candKeys = showBg ? ["P", "PQ", "QRS", "ST", "T", "TP"] : ["P", "PQ", "QRS", "ST", "T"];
+    const keys = candKeys.filter(k => Array.isArray(segSrc[k]) && segSrc[k].length);
     const nSeg = keys.length ? segSrc[keys[0]].length : 0;
     let curKey = null, runStart = 0;
     const flushRun = endIdx => {
@@ -1403,7 +1446,8 @@ function renderSegmentedSignal() {
       g.append("rect")
         .attr("x", x0).attr("y", 0)
         .attr("width", Math.max(1, x1 - x0)).attr("height", H)
-        .attr("fill", segPalette[curKey]).attr("opacity", 0.16);
+        .attr("fill", segPalette[curKey])
+        .attr("opacity", curKey === "TP" ? 0.08 : 0.16);
     };
     for (let i = 0; i < nSeg; i++) {
       let bestK = null, bestV = 0.35;
@@ -1629,15 +1673,20 @@ function renderDenseWavePills() {
   names.forEach(name => {
     const btn = document.createElement("button");
     const isThis = state.denseIntConcept === name;
+    const dispName = _denseConceptShortLabel(name);
     let cls = "int-pill";
-    let lbl = `${name}: Auto`;
-    if (isThis && state.denseIntMode === "ablate") { cls += " force-0"; lbl = `${name}: 0`; }
-    else if (isThis && state.denseIntMode === "force") { cls += " force-1"; lbl = `${name}: 1`; }
+    let lbl = `${dispName}: Auto`;
+    if (isThis && state.denseIntMode === "ablate") { cls += " force-0"; lbl = `${dispName}: 0`; }
+    else if (isThis && state.denseIntMode === "force") { cls += " force-1"; lbl = `${dispName}: 1`; }
     btn.className = cls;
     btn.textContent = lbl;
     btn.disabled = !anyCanInt;
     btn.style.opacity = anyCanInt ? "1" : "0.45";
-    if (!anyCanInt) btn.title = "Selected Black-Box model has no concept bottleneck to intervene on";
+    if (!anyCanInt) {
+      btn.title = "Selected Black-Box model has no concept bottleneck to intervene on";
+    } else if (String(name).toUpperCase() === "TP") {
+      btn.title = "TP — Blank / isoelectric background between heartbeats (T-offset → next P-onset). Click to cycle Auto → Ablate 0 → Force 1.";
+    }
     btn.onclick = async () => {
       if (!anyCanInt) return;
       if (state.denseIntConcept === name && state.denseIntMode === "ablate") {
@@ -1997,12 +2046,14 @@ function renderUnifiedSegmentationView() {
     .call(d3.axisBottom(xScale).ticks(10).tickFormat(v => `${(v / sr).toFixed(1)}s`));
   g.append("g").attr("class", "axis").call(d3.axisLeft(yScale).ticks(4).tickFormat(d3.format(".1f")));
 
+  const showBg = document.getElementById("seg-show-bg")?.checked ?? true;
   const groups = [
-    { key: "P",   col: "#2b5b84" },
-    { key: "PQ",  col: "#2a7f8e" },
-    { key: "QRS", col: "#b83b2a" },
-    { key: "ST",  col: "#9e4268" },
-    { key: "T",   col: "#2d7a56" },
+    { key: "P",   label: "P",          col: "#2b5b84", isBg: false },
+    { key: "PQ",  label: "PQ",         col: "#2a7f8e", isBg: false },
+    { key: "QRS", label: "QRS",        col: "#b83b2a", isBg: false },
+    { key: "ST",  label: "ST",         col: "#9e4268", isBg: false },
+    { key: "T",   label: "T",          col: "#2d7a56", isBg: false },
+    ...(showBg ? [{ key: "TP", label: "TP (Blank/BG)", col: "#5c6166", isBg: true }] : []),
   ];
 
   groups.forEach(gr => {
@@ -2010,10 +2061,10 @@ function renderUnifiedSegmentationView() {
     if (bArr.length) {
       if (backIsDashed) {
         g.append("path").datum(bArr).attr("fill", "none").attr("stroke", gr.col)
-          .attr("stroke-width", 1.25).attr("stroke-dasharray", "4,3").attr("opacity", 0.8)
+          .attr("stroke-width", gr.isBg ? 1.05 : 1.25).attr("stroke-dasharray", "4,3").attr("opacity", gr.isBg ? 0.55 : 0.8)
           .attr("d", d3.line().x((_, i) => xScale(i * scaleSeg)).y(v => yScale(v)));
       } else {
-        g.append("path").datum(bArr).attr("fill", gr.col).attr("opacity", 0.22)
+        g.append("path").datum(bArr).attr("fill", gr.col).attr("opacity", gr.isBg ? 0.10 : 0.22)
           .attr("d", d3.area().x((_, i) => xScale(i * scaleSeg)).y0(H).y1(v => yScale(v)));
       }
     }
@@ -2021,18 +2072,21 @@ function renderUnifiedSegmentationView() {
     const uArr = solidStds?.[gr.key]  || [];
     if (sArr.length) {
       if (!backProbs || backIsDashed) {
-        g.append("path").datum(sArr).attr("fill", gr.col).attr("opacity", 0.14)
+        g.append("path").datum(sArr).attr("fill", gr.col).attr("opacity", gr.isBg ? 0.08 : 0.14)
           .attr("d", d3.area().x((_, i) => xScale(i * scaleSeg)).y0(H).y1(v => yScale(v)));
       }
-      if (uArr.length === sArr.length) {
+      if (uArr.length === sArr.length && !gr.isBg) {
         g.append("path").datum(sArr).attr("fill", gr.col).attr("opacity", 0.16)
           .attr("d", d3.area()
             .x((_, i) => xScale(i * scaleSeg))
             .y0((v, i) => yScale(Math.max(0, v - uArr[i])))
             .y1((v, i) => yScale(Math.min(1, v + uArr[i]))));
       }
-      g.append("path").datum(sArr).attr("fill", "none").attr("stroke", gr.col).attr("stroke-width", 1.75)
+      const path = g.append("path").datum(sArr).attr("fill", "none").attr("stroke", gr.col)
+        .attr("stroke-width", gr.isBg ? 1.3 : 1.75)
+        .attr("opacity", gr.isBg ? 0.72 : 1.0)
         .attr("d", d3.line().x((_, i) => xScale(i * scaleSeg)).y(v => yScale(v)));
+      if (gr.isBg) path.attr("stroke-dasharray", "3,2");
     }
   });
 
@@ -2049,9 +2103,11 @@ function renderUnifiedSegmentationView() {
     const sigSample = xScale.invert(mx);
     const ti = Math.max(0, Math.min(999, Math.round(sigSample / scaleSeg)));
     const src = solidProbs || backProbs;
-    const vals = groups.filter(gr => src[gr.key]).map(gr => `${gr.key}:${(src[gr.key][ti] || 0).toFixed(2)}`).join(" ");
+    const allWaveKeys = ["P", "PQ", "QRS", "ST", "T", "TP"].filter(k => Array.isArray(src?.[k]));
+    const vals = allWaveKeys.map(k => `${k === "TP" ? "BG(TP)" : k}:${(src[k][ti] || 0).toFixed(2)}`).join(" ");
+    const sumP = allWaveKeys.reduce((acc, k) => acc + (src[k][ti] || 0), 0);
     const sigT = cemObj?.mean_std_timeline?.[ti];
-    readout.textContent = `t=${(ti / segSr).toFixed(2)}s · ${vals}${sigT !== undefined ? ` · σ=${sigT.toFixed(3)}` : ""}`;
+    readout.textContent = `t=${(ti / segSr).toFixed(2)}s · ${vals} · Σ=${sumP.toFixed(2)}${sigT !== undefined ? ` · σ=${sigT.toFixed(3)}` : ""}`;
   }).on("mouseleave", () => { hoverLine.style("display", "none"); });
 
   const halfWin = state.tFixed / 2;
@@ -2067,7 +2123,7 @@ function renderUnifiedSegmentationView() {
   const backDesc = backProbs ? (backIsDashed ? ` · Dashed: ${backLabel}` : ` · Shaded: ${backLabel}`) : "";
   if (legBox) {
     legBox.innerHTML =
-      groups.map(gr => `<span class="leg-item"><i class="swatch" style="background:${gr.col}"></i>${gr.key}</span>`).join("") +
+      groups.map(gr => `<span class="leg-item"><i class="swatch" style="background:${gr.col}${gr.isBg ? ";opacity:0.75" : ""}"></i>${gr.label}</span>`).join("") +
       `<span class="meta-label">Solid: ${solidLabel}${backDesc}</span>`;
   }
 
@@ -2425,11 +2481,74 @@ function renderPipelineValues(res) {
   const cmpProbs = cmpHasConcepts ? res.compare.concept_probs : null;
   renderHistogram(res.concept_probs, res.concept_stds, res.gt_concepts, cmpProbs, primIsBB);
   renderInterventionPills(!primIsBB);
+  renderSliderConceptStrip(res, !primIsBB);
   renderTaskPrediction(res.model_id, res.task_prob, res.task_std, res.compare, {
     taskAle: res.task_aleatoric,
     taskEpi: res.task_epistemic,
     baseProb,
     cmpBaseProb,
+  });
+}
+
+function renderSliderConceptStrip(res, canIntervene = true) {
+  const strip = document.getElementById("slider-concept-strip");
+  if (!strip) return;
+  const names = state.conceptNames || [];
+  const probs = res.concept_probs || [];
+  const tp = typeof res.task_prob === "number" ? res.task_prob : null;
+
+  strip.innerHTML = "";
+  if (tp !== null) {
+    const taskPill = document.createElement("span");
+    const isComplete = tp >= 0.5;
+    taskPill.className = `slider-task-pill ${isComplete ? "is-complete" : "is-incomplete"}`;
+    taskPill.textContent = `${isComplete ? "Complete Beat" : "Incomplete"} · ${(tp * 100).toFixed(0)}%`;
+    strip.appendChild(taskPill);
+  }
+
+  if (!canIntervene) {
+    const note = document.createElement("span");
+    note.className = "meta-label";
+    note.textContent = "Black-Box baseline (no concept bottleneck)";
+    strip.appendChild(note);
+    return;
+  }
+
+  names.forEach((name, k) => {
+    const p = probs[k] ?? 0;
+    const forced = state.interventions[k];
+    const effP = forced !== undefined ? forced : p;
+    const chip = document.createElement("button");
+    chip.type = "button";
+    chip.className = "slider-concept-chip"
+      + (effP >= 0.5 ? " is-high" : "")
+      + (forced === 1 ? " int-on" : (forced === 0 ? " int-off" : ""));
+    chip.title = forced !== undefined
+      ? `${name}: intervened = ${forced} (click to cycle Auto → 1 → 0)`
+      : `${name}: ${(p * 100).toFixed(1)}% (click to force 1 → 0 → Auto)`;
+
+    const fill = document.createElement("span");
+    fill.className = "chip-fill";
+    fill.style.width = `${Math.max(0, Math.min(100, effP * 100))}%`;
+    chip.appendChild(fill);
+
+    const lbl = document.createElement("span");
+    lbl.textContent = name;
+    chip.appendChild(lbl);
+
+    const val = document.createElement("span");
+    val.className = "chip-val";
+    val.textContent = forced !== undefined ? `=${forced}` : `${(p * 100).toFixed(0)}%`;
+    chip.appendChild(val);
+
+    chip.addEventListener("click", async () => {
+      if (state.interventions[k] === undefined) state.interventions[k] = 1;
+      else if (state.interventions[k] === 1) state.interventions[k] = 0;
+      else delete state.interventions[k];
+      updateResetIntButton();
+      await updatePipeline();
+    });
+    strip.appendChild(chip);
   });
 }
 
@@ -2977,11 +3096,23 @@ function updateSyncCursors(windowStart) {
 }
 
 function updateWindowPosition(start) {
-  state.windowStart = start;
+  const maxStart = Math.max(0, (state.nSamples || 5000) - (state.tFixed || 500));
+  const clamped = Math.max(0, Math.min(maxStart, Math.round(start)));
+  state.windowStart = clamped;
   const sr = state.samplingRate || 500;
-  document.getElementById("window-pos-label").textContent =
-    `window: ${(start / sr).toFixed(2)}s – ${((start + state.tFixed) / sr).toFixed(2)}s`;
-  updateSyncCursors(start);
+  const t0 = (clamped / sr).toFixed(2);
+  const t1 = ((clamped + state.tFixed) / sr).toFixed(2);
+  const tTot = ((state.nSamples || 5000) / sr).toFixed(2);
+  const posLbl = document.getElementById("window-pos-label");
+  if (posLbl) posLbl.textContent = `window: ${t0}s – ${t1}s`;
+  const slider = document.getElementById("window-slider");
+  if (slider) {
+    slider.max = String(maxStart);
+    slider.value = String(clamped);
+  }
+  const readout = document.getElementById("slider-time-readout");
+  if (readout) readout.textContent = `${t0}s – ${t1}s / ${tTot}s`;
+  updateSyncCursors(clamped);
 }
 
 // ── Event Listeners ────────────────────────────────────────────────────────
@@ -3022,6 +3153,11 @@ document.getElementById("ecg-seg-overlay").addEventListener("change", e => {
 });
 
 document.getElementById("seg-compare-mode").addEventListener("change", () => {
+  if (state.denseData || state.softSeg) renderUnifiedSegmentationView();
+});
+
+document.getElementById("seg-show-bg")?.addEventListener("change", () => {
+  if (state.signal) renderSegmentedSignal();
   if (state.denseData || state.softSeg) renderUnifiedSegmentationView();
 });
 
@@ -3132,6 +3268,89 @@ document.querySelectorAll("#timeline-tabs .tab-btn").forEach(btn => {
     state.timelineView = btn.dataset.view;
     renderTimelineView();
   });
+});
+
+// ── Traditional Heartbeat CBM Window Slider Controls ───────────────────────
+const _windowSliderEl = document.getElementById("window-slider");
+if (_windowSliderEl) {
+  _windowSliderEl.addEventListener("input", e => {
+    stopPlayback();
+    const val = parseInt(e.target.value, 10) || 0;
+    updateWindowPosition(val);
+    renderWindowPlot();
+    if (state.sweepData && Object.keys(state.interventions).length === 0) {
+      updatePipelineFromSweep();
+    }
+  });
+  _windowSliderEl.addEventListener("change", () => {
+    updatePipeline();
+  });
+}
+
+function _stepWindowSlider(dir) {
+  stopPlayback();
+  const stepSamples = Math.max(10, Math.round((state.samplingRate || 500) * 0.1));
+  updateWindowPosition(state.windowStart + dir * stepSamples);
+  renderWindowPlot();
+  updatePipeline();
+}
+document.getElementById("slider-step-back")?.addEventListener("click", () => _stepWindowSlider(-1));
+document.getElementById("slider-step-fwd")?.addEventListener("click", () => _stepWindowSlider(1));
+
+// ── Part II Visualization Figures Filter & Lightbox ────────────────────────
+document.querySelectorAll("#figure-filter-tabs .tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#figure-filter-tabs .tab-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    const grp = btn.dataset.figGroup || "seg";
+    document.querySelectorAll("#seg-figures-gallery .figure-card").forEach(card => {
+      const show = grp === "all" || card.dataset.figGroup === grp;
+      card.classList.toggle("is-hidden", !show);
+    });
+  });
+});
+
+const _lightboxEl = document.getElementById("figure-lightbox");
+const _lightboxImg = document.getElementById("lightbox-img");
+const _lightboxTitle = document.getElementById("lightbox-title");
+const _lightboxCap = document.getElementById("lightbox-caption");
+
+function _openFigureLightbox(card) {
+  if (!_lightboxEl || !card) return;
+  const img = card.querySelector("img");
+  const title = card.querySelector(".figure-title")?.textContent || "";
+  const cap = card.querySelector("figcaption p")?.textContent || "";
+  if (_lightboxImg && img) {
+    _lightboxImg.src = img.getAttribute("src") || "";
+    _lightboxImg.alt = img.getAttribute("alt") || title;
+  }
+  if (_lightboxTitle) _lightboxTitle.textContent = title;
+  if (_lightboxCap) _lightboxCap.textContent = cap;
+  _lightboxEl.hidden = false;
+  document.body.style.overflow = "hidden";
+}
+
+function _closeFigureLightbox() {
+  if (!_lightboxEl || _lightboxEl.hidden) return;
+  _lightboxEl.hidden = true;
+  document.body.style.overflow = "";
+}
+
+document.querySelectorAll("#seg-figures-gallery .figure-card").forEach(card => {
+  card.addEventListener("click", () => _openFigureLightbox(card));
+  card.addEventListener("keydown", e => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      _openFigureLightbox(card);
+    }
+  });
+});
+document.getElementById("lightbox-close-btn")?.addEventListener("click", _closeFigureLightbox);
+_lightboxEl?.addEventListener("click", e => {
+  if (e.target === _lightboxEl) _closeFigureLightbox();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") _closeFigureLightbox();
 });
 
 init();

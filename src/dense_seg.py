@@ -73,16 +73,41 @@ logger = logging.getLogger(__name__)
 
 SUPERCLASS_NAMES: List[str] = [k for k, _ in sorted(SUPERCLASS_MAP.items(), key=lambda kv: kv[1])]
 
-# Complete, disjoint partition of Zenodo 7610236's 24 classes into 6 canonical wave/segment concepts
+# Complete, disjoint partition of Zenodo 7610236's 24 classes into 6 canonical wave/segment concepts.
+# `TP` (Zenodo class 23 = "tp") is the explicit Blank / Background (isoelectric inter-beat) concept
+# covering the gap between heartbeats (T-offset → next P-onset) so all 6 concepts form a complete
+# mutually exclusive probability simplex at every 10 ms timestamp.
 WAVE6_NAMES: List[str] = ["P", "PQ", "QRS", "ST", "T", "TP"]
+BACKGROUND_CONCEPT_NAME: str = "TP"
+BACKGROUND_CONCEPT_IDX: int = 5
+BACKGROUND_CONCEPT_ALIASES = frozenset({"TP", "BG", "BACKGROUND", "BLANK", "BASELINE", "ISOELECTRIC"})
+WAVE6_DISPLAY_LABELS: Dict[str, str] = {
+    "P":   "P",
+    "PQ":  "PQ",
+    "QRS": "QRS",
+    "ST":  "ST",
+    "T":   "T",
+    "TP":  "TP (Blank / BG)",
+}
 WAVE6_GROUPS: Dict[str, List[int]] = {
     "P":   [0, 1, 2, 3, 4],                     # P-Onset .. P-Offset
     "PQ":  [5],                                  # PR segment
     "QRS": [6, 7, 8, 9, 10, 11, 12, 13, 14],    # QRS-Onset .. QRS-Offset
     "ST":  [15, 16, 17],                         # qj, J-point, jt
     "T":   [18, 19, 20, 21, 22],                 # T-Onset .. T-Offset
-    "TP":  [23],                                 # isoelectric baseline
+    "TP":  [23],                                 # Blank / Background (isoelectric inter-beat baseline)
 }
+# Physiologically non-adjacent wave pairs in wave6 that are strictly mutually exclusive
+# at any single 10 ms timestamp (adjacent transitions P-PQ-QRS-ST-T-TP-P and AFIB TP-QRS allowed).
+WAVE6_DISJOINT_PAIRS: List[Tuple[int, int]] = [
+    (0, 2),  # P vs QRS
+    (0, 3),  # P vs ST
+    (0, 4),  # P vs T
+    (1, 3),  # PQ vs ST
+    (1, 4),  # PQ vs T
+    (2, 4),  # QRS vs T
+    (3, 5),  # ST vs TP
+]
 
 
 def get_dense_concept_names(concept_mode: str = "wave6") -> List[str]:
@@ -92,6 +117,32 @@ def get_dense_concept_names(concept_mode: str = "wave6") -> List[str]:
     if mode == "fiducial24":
         return list(SOFT_SEG_CLASSES)
     raise ValueError(f"Unknown concept_mode={concept_mode!r}; expected 'wave6' or 'fiducial24'")
+
+
+def resolve_dense_concept_name(name: str, concept_names: List[str]) -> Optional[str]:
+    """
+    Resolve a concept identifier (including Blank/Background aliases such as
+    'BG', 'background', 'blank', 'baseline', 'tp') to its canonical entry in `concept_names`.
+    """
+    if name in concept_names:
+        return name
+    up = str(name).strip().upper()
+    for c in concept_names:
+        if c.upper() == up:
+            return c
+    if up in BACKGROUND_CONCEPT_ALIASES:
+        for c in concept_names:
+            if c.upper() == BACKGROUND_CONCEPT_NAME:
+                return c
+    return None
+
+
+def resolve_background_concept_idx(concept_names: List[str]) -> int:
+    """Return the channel index of the inter-beat Blank/Background concept ('TP'/'tp'), or -1."""
+    for idx, c in enumerate(concept_names):
+        if c.upper() == BACKGROUND_CONCEPT_NAME:
+            return idx
+    return -1
 
 
 def collapse_soft_seg_targets(
@@ -184,33 +235,180 @@ def _apply_dense_intervention(
     c_log_vars: torch.Tensor,
     intervene_labels: Optional[torch.Tensor] = None,
     intervene_mask: Optional[torch.Tensor] = None,
+    fallback_idx: int = -1,
 ) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    Apply per-timestamp concept interventions on soft segmentation probabilities.
+    Apply per-timestamp concept interventions while strictly enforcing the
+    per-timestamp probability simplex (p_{k,t} ∈ [0, 1], ∑_k p_{k,t} = 1) and
+    mutual exclusivity across concepts at every timestamp t:
+      - If intervened mass ∑_{k ∈ I_t} v_{k,t} >= 1 (e.g. forcing any wave k to 1.0),
+        intervened channels are normalized onto the simplex and ALL non-intervened
+        mutually exclusive concepts j ∉ I_t are set strictly to 0.0.
+      - If ∑_{k ∈ I_t} v_{k,t} < 1 (e.g. ablating k to 0.0 or setting partial p_{k,t}=0.7),
+        intervened channels keep their exact requested probabilities and only the
+        remaining mass (1 - ∑_{k ∈ I_t} v_{k,t}) is redistributed proportionally
+        across non-intervened concepts (falling back to baseline class `fallback_idx`
+        if unmasked, else uniform over unmasked channels, when unmasked mass is 0).
 
     Args:
         c_probs:          (B, K, T) predicted soft concept probabilities
         c_log_vars:       (B, K, T) predicted log-variances
         intervene_labels: (B, K, T) target soft/hard concept probabilities
         intervene_mask:   (B, 1, T) or (B, K, T) binary mask of intervened positions
+        fallback_idx:     class index (default -1, e.g. TP) receiving mass if all unmasked probs are 0
     """
     if intervene_labels is None or intervene_mask is None:
         return c_probs, c_log_vars
 
+    K = c_probs.size(1)
     mask_bool = intervene_mask.bool()
     if mask_bool.ndim == 2:
         mask_bool = mask_bool.unsqueeze(1)  # (B, 1, T)
-    if mask_bool.size(1) == 1 and c_probs.size(1) > 1:
+    if mask_bool.size(1) == 1 and K > 1:
         mask_bool = mask_bool.expand_as(c_probs)
 
-    mask_f = mask_bool.to(c_probs.dtype)
-    tgt = intervene_labels.to(dtype=c_probs.dtype)
-    probs_out = (1.0 - mask_f) * c_probs + mask_f * tgt
-    # Re-normalize simplex at timestamps where only a subset of classes was intervened
-    denom = probs_out.sum(dim=1, keepdim=True).clamp(min=1e-6)
-    probs_out = probs_out / denom
-    lv_out = torch.where(mask_bool, torch.full_like(c_log_vars, -20.0), c_log_vars)
+    dtype = c_probs.dtype
+    mask_f = mask_bool.to(dtype)
+    unmask_f = 1.0 - mask_f
+    tgt = intervene_labels.to(dtype=dtype).clamp(0.0, 1.0)
+
+    masked_tgt = mask_f * tgt
+    int_mass = masked_tgt.sum(dim=1, keepdim=True)               # (B, 1, T)
+    unmask_count = unmask_f.sum(dim=1, keepdim=True)             # (B, 1, T)
+
+    # Full-simplex / saturated case: all channels masked OR intervened mass >= 1.0
+    saturated = (unmask_count < 0.5) | (int_mass >= 1.0 - 1e-6)
+    uniform_all = torch.full_like(c_probs, 1.0 / max(1, K))
+    probs_sat = torch.where(
+        int_mass > 1e-6,
+        masked_tgt / int_mass.clamp(min=1e-6),
+        uniform_all,
+    )
+
+    # Partial intervention case: preserve intervened values exactly and distribute remaining mass
+    rem_mass = (1.0 - int_mass).clamp(min=0.0)
+    unmasked_probs = unmask_f * c_probs.clamp(min=0.0)
+    unmasked_sum = unmasked_probs.sum(dim=1, keepdim=True)
+
+    # Fallback distribution over unmasked channels when unmasked_sum == 0
+    fb_k = fallback_idx % K
+    fb_onehot = torch.zeros_like(c_probs)
+    fb_onehot[:, fb_k, :] = 1.0
+    fb_valid = (fb_onehot * unmask_f).sum(dim=1, keepdim=True) > 0.5
+    unif_unmasked = unmask_f / unmask_count.clamp(min=1.0)
+    fallback_dist = torch.where(fb_valid, fb_onehot, unif_unmasked)
+
+    rem_dist = torch.where(
+        unmasked_sum > 1e-6,
+        unmasked_probs / unmasked_sum.clamp(min=1e-6),
+        fallback_dist,
+    )
+    probs_partial = masked_tgt + rem_mass * rem_dist
+    probs_out = torch.where(saturated, probs_sat, probs_partial)
+
+    # Zero aleatoric variance on directly intervened channels or saturated mutually-exclusive slots
+    lv_zero_mask = mask_bool | saturated.expand_as(mask_bool)
+    lv_out = torch.where(lv_zero_mask, torch.full_like(c_log_vars, -20.0), c_log_vars)
     return probs_out, lv_out
+
+
+def _normalize_dense_intervene_mask(
+    intervene_mask: Optional[torch.Tensor],
+) -> Optional[torch.Tensor]:
+    """Ensure 2D `(B, T)` intervention masks become 3D `(B, 1, T)` for batched MC expansion."""
+    if intervene_mask is None:
+        return None
+    return intervene_mask.unsqueeze(1) if intervene_mask.ndim == 2 else intervene_mask
+
+
+def _aleatoric_probs_var_with_intervention(
+    mean_logits: torch.Tensor,
+    mean_std: torch.Tensor,
+    n_mc_aleatoric: int,
+    concept_temperature: float,
+    intervene_labels: Optional[torch.Tensor],
+    intervene_mask: Optional[torch.Tensor],
+) -> torch.Tensor:
+    """
+    Compute reparameterized aleatoric concept probability variance `(B, K, T)`,
+    applying `_apply_dense_intervention` to each MC sample so partial and hard
+    interventions yield exact post-intervention simplex variance.
+    """
+    A = max(1, int(n_mc_aleatoric))
+    B, K, T = mean_logits.shape
+    eps = torch.randn(A, B, K, T, device=mean_logits.device, dtype=torch.float32)
+    al_samples = torch.softmax((mean_logits.unsqueeze(0) + eps * mean_std.unsqueeze(0)) / concept_temperature, dim=2)
+    if intervene_labels is not None and intervene_mask is not None:
+        im_3d = _normalize_dense_intervene_mask(intervene_mask)
+        al_flat = al_samples.reshape(A * B, K, T)
+        il_flat = intervene_labels.to(dtype=torch.float32).unsqueeze(0).expand(A, -1, -1, -1).reshape(A * B, K, T)
+        im_flat = im_3d.unsqueeze(0).expand(A, -1, -1, -1).reshape(A * B, -1, T)
+        dummy_lv = torch.zeros_like(al_flat)
+        al_proj, _ = _apply_dense_intervention(al_flat, dummy_lv, il_flat, im_flat)
+        al_samples = al_proj.view(A, B, K, T)
+    return al_samples.var(dim=0, unbiased=False)
+
+
+def compute_mutual_exclusivity_loss(
+    probs: torch.Tensor,
+    targets: Optional[torch.Tensor] = None,
+    disjoint_pairs: Optional[List[Tuple[int, int]]] = None,
+    disjoint_weight: float = 1.0,
+) -> torch.Tensor:
+    """
+    Differentiable per-timestamp mutual-exclusivity regularizer for segmentation CBMs/CEMs.
+
+    Combines:
+      1. Excess pairwise co-activation (Gini collision):
+             coact(p_t) = ∑_{i ≠ j} p_{i,t} p_{j,t} = 1 - ∑_k p_{k,t}²
+         When soft ground-truth `targets` is provided, penalizes only excess
+         co-activation max(0, coact(p_t) - coact(y_t)) so calibrated 10 ms onset/offset
+         boundary softness is preserved while interior timestamps stay mutually exclusive.
+      2. Disjoint-wave exclusion:
+             ∑_{(i,j) ∈ disjoint_pairs} p_{i,t} p_{j,t}
+         Unconditionally penalizes simultaneous activation of physiologically incompatible
+         wave concepts (e.g., P and QRS, or QRS and T at the same 10 ms timestamp).
+    """
+    pf = probs.float()
+    coact = (1.0 - (pf ** 2).sum(dim=1)).clamp(min=0.0)  # (B, T)
+    if targets is not None:
+        tf = targets.float()
+        target_coact = (1.0 - (tf ** 2).sum(dim=1)).clamp(min=0.0)
+        loss_coact = F.relu(coact - target_coact).mean()
+    else:
+        loss_coact = coact.mean()
+
+    K = pf.size(1)
+    pairs = disjoint_pairs if disjoint_pairs is not None else (WAVE6_DISJOINT_PAIRS if K == 6 else [])
+    valid_pairs = [(i, j) for (i, j) in pairs if 0 <= i < K and 0 <= j < K and i != j]
+    if valid_pairs and disjoint_weight > 0.0:
+        disjoint_terms = [(pf[:, i, :] * pf[:, j, :]).mean() for (i, j) in valid_pairs]
+        loss_disjoint = torch.stack(disjoint_terms).sum()
+        return loss_coact + float(disjoint_weight) * loss_disjoint
+    return loss_coact
+
+
+def compute_mutual_exclusivity_metrics(
+    probs: np.ndarray | torch.Tensor,
+    concept_mode: str = "wave6",
+) -> Dict[str, float]:
+    """
+    Audit per-timestamp probability simplex & mutual-exclusivity compliance on (B, K, T).
+    """
+    p = probs.detach().float().cpu().numpy() if isinstance(probs, torch.Tensor) else np.asarray(probs, dtype=np.float64)
+    K = p.shape[1]
+    simplex_err = float(np.max(np.abs(p.sum(axis=1) - 1.0))) if p.size > 0 else 0.0
+    coact = float(np.mean(np.clip(1.0 - np.sum(p * p, axis=1), 0.0, 1.0))) if p.size > 0 else 0.0
+    single_winner = float(np.mean(np.max(p, axis=1) >= 0.5)) if p.size > 0 else 0.0
+    disjoint_overlap = 0.0
+    if concept_mode.lower() == "wave6" and K == 6 and p.size > 0:
+        disjoint_overlap = float(sum(np.mean(p[:, i, :] * p[:, j, :]) for (i, j) in WAVE6_DISJOINT_PAIRS))
+    return {
+        "seg/simplex_max_err":          simplex_err,
+        "seg/mutex_coactivation":       coact,
+        "seg/mutex_disjoint_overlap":   disjoint_overlap,
+        "seg/mutex_single_winner_rate": single_winner,
+    }
 
 
 def _sample_temporal_randint_mask(
@@ -275,6 +473,22 @@ class DenseMaskTaskHead(nn.Module):
         return self.fc(torch.cat([pooled, duty_mean, duty_std], dim=-1))
 
 
+class DenseLinearMaskTaskHead(nn.Module):
+    """
+    Strictly linear ablation of DenseMaskTaskHead: applies a single `nn.Linear`
+    directly to pooled temporal mask summary features `[mean, std, q90, mean|Δt|]`.
+    """
+
+    def __init__(self, num_concepts: int, num_classes: int = NUM_SUPERCLASSES) -> None:
+        super().__init__()
+        self.num_concepts = num_concepts
+        self.num_classes = num_classes
+        self.fc = nn.Linear(num_concepts * 4, num_classes)
+
+    def forward(self, concept_probs: torch.Tensor) -> torch.Tensor:
+        return self.fc(_summarize_temporal_tensor(concept_probs))
+
+
 class DenseSoftSegCBM(nn.Module):
     """
     Per-Timestamp Concept Bottleneck Model (1D U-Net + Soft-Seg Bottleneck).
@@ -295,25 +509,37 @@ class DenseSoftSegCBM(nn.Module):
         rand_int_prob: float = 0.25,
         detach_concepts: bool = False,
         span_len: int = 50,
+        concept_temperature: float = 1.0,
+        task_head_type: str = "nonlinear",
     ) -> None:
         super().__init__()
-        self.num_concepts    = num_concepts
-        self.num_classes     = num_classes
-        self.rand_int_prob   = rand_int_prob
-        self.detach_concepts = detach_concepts
-        self.span_len        = span_len
+        if concept_temperature <= 0.0:
+            raise ValueError(f"concept_temperature must be > 0, got {concept_temperature}")
+        if task_head_type not in ("nonlinear", "linear"):
+            raise ValueError(f"Unknown task_head_type={task_head_type!r}; expected 'nonlinear' or 'linear'")
+        self.num_concepts        = num_concepts
+        self.num_classes         = num_classes
+        self.rand_int_prob       = rand_int_prob
+        self.detach_concepts     = detach_concepts
+        self.span_len            = span_len
+        self.concept_temperature = float(concept_temperature)
+        self.task_head_type      = task_head_type
 
         self.unet         = TemporalUNet1D(in_channels, base_channels, dropout)
         self.mc_dropout   = nn.Dropout(p=mc_dropout_rate)
         self.concept_proj = nn.Conv1d(self.unet.out_dim, num_concepts * 2, kernel_size=1)
-        self.task_head    = DenseMaskTaskHead(num_concepts, num_classes)
+        self.task_head    = (
+            DenseLinearMaskTaskHead(num_concepts, num_classes)
+            if task_head_type == "linear"
+            else DenseMaskTaskHead(num_concepts, num_classes)
+        )
 
     def _concept_from_z(self, z: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         B, _, T = z.shape
         out = self.concept_proj(z).view(B, self.num_concepts, 2, T)
         logits   = out[:, :, 0, :]
         log_vars = out[:, :, 1, :].clamp(LOG_VAR_MIN, LOG_VAR_MAX)
-        probs    = torch.softmax(logits, dim=1)
+        probs    = torch.softmax(logits / self.concept_temperature, dim=1)
         return logits, probs, log_vars
 
     def forward(
@@ -381,15 +607,16 @@ class DenseSoftSegCBM(nn.Module):
         B, C_in, T = x.shape
         M = max(1, n_mc_epistemic)
         x_rep = x.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, C_in, T)
+        im_3d = _normalize_dense_intervene_mask(intervene_mask)
         amp_en = use_bf16 and x.is_cuda and torch.cuda.is_bf16_supported()
 
         with _mc_dropout_context(self), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_en):
             z = self.mc_dropout(self.unet(x_rep))
             c_logits, c_probs, c_lv = self._concept_from_z(z)
 
-            if intervene_labels is not None and intervene_mask is not None:
+            if intervene_labels is not None and im_3d is not None:
                 il_rep = intervene_labels.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, self.num_concepts, T)
-                im_rep = intervene_mask.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, -1, T)
+                im_rep = im_3d.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, -1, T)
                 c_probs, c_lv = _apply_dense_intervention(c_probs, c_lv, il_rep, im_rep)
 
             task_probs = torch.sigmoid(self.task_head(c_probs))  # (M*B, num_classes)
@@ -399,17 +626,12 @@ class DenseSoftSegCBM(nn.Module):
         c_lv_f     = c_lv.float().view(M, B, self.num_concepts, T)
         t_probs_f  = task_probs.float().view(M, B, self.num_classes)
 
-        # Aleatoric concept probability variance via reparameterized logit sampling on mean logits
         mean_logits = c_logits_f.mean(dim=0)                               # (B, K, T)
         mean_std    = torch.exp(0.5 * c_lv_f.mean(dim=0).clamp(-20.0, 6.0))
-        eps = torch.randn(n_mc_aleatoric, B, self.num_concepts, T, device=x.device)
-        al_samples = torch.softmax(mean_logits.unsqueeze(0) + eps * mean_std.unsqueeze(0), dim=2)
-        c_aleatoric_var = al_samples.var(dim=0, unbiased=False)            # (B, K, T)
-        if intervene_mask is not None:
-            m_b = intervene_mask.bool()
-            if m_b.size(1) == 1:
-                m_b = m_b.expand_as(c_aleatoric_var)
-            c_aleatoric_var = torch.where(m_b, torch.zeros_like(c_aleatoric_var), c_aleatoric_var)
+        c_aleatoric_var = _aleatoric_probs_var_with_intervention(
+            mean_logits, mean_std, n_mc_aleatoric, self.concept_temperature,
+            intervene_labels, im_3d,
+        )
 
         c_epistemic_var = c_probs_f.var(dim=0, unbiased=False)             # (B, K, T)
         return {
@@ -444,12 +666,16 @@ class DenseConceptEmbeddingLayer(nn.Module):
         emb_size: int = 16,
         rand_int_prob: float = 0.25,
         span_len: int = 50,
+        concept_temperature: float = 1.0,
     ) -> None:
         super().__init__()
-        self.num_concepts  = num_concepts
-        self.emb_size      = emb_size
-        self.rand_int_prob = rand_int_prob
-        self.span_len      = span_len
+        if concept_temperature <= 0.0:
+            raise ValueError(f"concept_temperature must be > 0, got {concept_temperature}")
+        self.num_concepts        = num_concepts
+        self.emb_size            = emb_size
+        self.rand_int_prob       = rand_int_prob
+        self.span_len            = span_len
+        self.concept_temperature = float(concept_temperature)
 
         self.pos_proj = nn.Sequential(
             nn.Conv1d(in_dim, num_concepts * emb_size, kernel_size=1),
@@ -488,9 +714,9 @@ class DenseConceptEmbeddingLayer(nn.Module):
         concept_targets: Optional[torch.Tensor] = None,
         intervene_labels: Optional[torch.Tensor] = None,
         intervene_mask: Optional[torch.Tensor] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         c_pos, c_neg, logits, log_vars = self.compute_embeddings_and_scores(z)
-        c_probs = torch.softmax(logits, dim=1)
+        c_probs = torch.softmax(logits / self.concept_temperature, dim=1)
         mix_probs, lv_out = c_probs, log_vars
 
         if intervene_labels is not None and intervene_mask is not None:
@@ -540,6 +766,20 @@ class DenseCEMTaskHead(nn.Module):
         return self.fc(torch.cat([attn_pool, mean_pool], dim=-1))
 
 
+class DenseLinearCEMTaskHead(nn.Module):
+    """
+    Strictly linear ablation of DenseCEMTaskHead: temporally mean-pools
+    per-timestamp concept embeddings `(B, K, m, T) → (B, K*m)` followed by `nn.Linear`.
+    """
+
+    def __init__(self, num_concepts: int, emb_size: int = 16, num_classes: int = NUM_SUPERCLASSES) -> None:
+        super().__init__()
+        self.fc = nn.Linear(num_concepts * emb_size, num_classes)
+
+    def forward(self, mixed_embs: torch.Tensor) -> torch.Tensor:
+        return self.fc(mixed_embs.mean(dim=-1).reshape(mixed_embs.size(0), -1))
+
+
 class DenseSoftSegCEM(nn.Module):
     """
     Per-Timestamp Concept Embedding Model (1D U-Net + Per-Timestamp CEM Bottleneck).
@@ -561,20 +801,33 @@ class DenseSoftSegCEM(nn.Module):
         mc_dropout_rate: float = 0.1,
         rand_int_prob: float = 0.25,
         span_len: int = 50,
+        concept_temperature: float = 1.0,
+        task_head_type: str = "nonlinear",
     ) -> None:
         super().__init__()
-        self.num_concepts  = num_concepts
-        self.emb_size      = emb_size
-        self.num_classes   = num_classes
-        self.rand_int_prob = rand_int_prob
-        self.span_len      = span_len
+        if concept_temperature <= 0.0:
+            raise ValueError(f"concept_temperature must be > 0, got {concept_temperature}")
+        if task_head_type not in ("nonlinear", "linear"):
+            raise ValueError(f"Unknown task_head_type={task_head_type!r}; expected 'nonlinear' or 'linear'")
+        self.num_concepts        = num_concepts
+        self.emb_size            = emb_size
+        self.num_classes         = num_classes
+        self.rand_int_prob       = rand_int_prob
+        self.span_len            = span_len
+        self.concept_temperature = float(concept_temperature)
+        self.task_head_type      = task_head_type
 
         self.unet          = TemporalUNet1D(in_channels, base_channels, dropout)
         self.mc_dropout    = nn.Dropout(p=mc_dropout_rate)
         self.concept_layer = DenseConceptEmbeddingLayer(
-            self.unet.out_dim, num_concepts, emb_size, rand_int_prob, span_len=span_len
+            self.unet.out_dim, num_concepts, emb_size, rand_int_prob,
+            span_len=span_len, concept_temperature=self.concept_temperature,
         )
-        self.task_head     = DenseCEMTaskHead(num_concepts, emb_size, num_classes)
+        self.task_head     = (
+            DenseLinearCEMTaskHead(num_concepts, emb_size, num_classes)
+            if task_head_type == "linear"
+            else DenseCEMTaskHead(num_concepts, emb_size, num_classes)
+        )
 
     @torch.no_grad()
     def get_bottleneck_summary(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -633,6 +886,7 @@ class DenseSoftSegCEM(nn.Module):
         B, C_in, T = x.shape
         M = max(1, n_mc_epistemic)
         x_rep = x.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, C_in, T)
+        im_3d = _normalize_dense_intervene_mask(intervene_mask)
         amp_en = use_bf16 and x.is_cuda and torch.cuda.is_bf16_supported()
 
         with _mc_dropout_context(self), torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=amp_en):
@@ -642,8 +896,8 @@ class DenseSoftSegCEM(nn.Module):
                 if intervene_labels is not None else None
             )
             im_rep = (
-                intervene_mask.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, -1, T)
-                if intervene_mask is not None else None
+                im_3d.unsqueeze(0).expand(M, -1, -1, -1).reshape(M * B, -1, T)
+                if im_3d is not None else None
             )
             mixed, c_logits, c_probs, c_lv, mix_probs = self.concept_layer(
                 z, intervene_labels=il_rep, intervene_mask=im_rep
@@ -658,14 +912,10 @@ class DenseSoftSegCEM(nn.Module):
 
         mean_logits = c_logits_f.mean(dim=0)
         mean_std    = torch.exp(0.5 * c_lv_f.mean(dim=0).clamp(-20.0, 6.0))
-        eps = torch.randn(n_mc_aleatoric, B, self.num_concepts, T, device=x.device)
-        al_samples = torch.softmax(mean_logits.unsqueeze(0) + eps * mean_std.unsqueeze(0), dim=2)
-        c_aleatoric_var = al_samples.var(dim=0, unbiased=False)
-        if intervene_mask is not None:
-            m_b = intervene_mask.bool()
-            if m_b.size(1) == 1:
-                m_b = m_b.expand_as(c_aleatoric_var)
-            c_aleatoric_var = torch.where(m_b, torch.zeros_like(c_aleatoric_var), c_aleatoric_var)
+        c_aleatoric_var = _aleatoric_probs_var_with_intervention(
+            mean_logits, mean_std, n_mc_aleatoric, self.concept_temperature,
+            intervene_labels, im_3d,
+        )
 
         c_epistemic_var = c_probs_f.var(dim=0, unbiased=False)
         return {
@@ -727,6 +977,20 @@ class DenseLatentTaskHead(nn.Module):
         return self.fc(torch.cat([attn_pool, mean_pool], dim=-1))
 
 
+class DenseLinearLatentTaskHead(nn.Module):
+    """
+    Strictly linear ablation of DenseLatentTaskHead: global average pooling over
+    temporal U-Net features `Z ∈ R^{B × D × T}` followed by `nn.Linear(D, C)`.
+    """
+
+    def __init__(self, in_dim: int = 64, num_classes: int = NUM_SUPERCLASSES) -> None:
+        super().__init__()
+        self.fc = nn.Linear(in_dim, num_classes)
+
+    def forward(self, z: torch.Tensor) -> torch.Tensor:
+        return self.fc(z.mean(dim=-1))
+
+
 class DenseBlackBox(nn.Module):
     """
     Matched-backbone end-to-end 1D U-Net baseline trained ONLY on 5-class
@@ -743,13 +1007,21 @@ class DenseBlackBox(nn.Module):
         num_classes: int = NUM_SUPERCLASSES,
         dropout: float = 0.15,
         mc_dropout_rate: float = 0.1,
+        task_head_type: str = "nonlinear",
     ) -> None:
         super().__init__()
-        self.num_concepts = num_concepts
-        self.num_classes  = num_classes
-        self.unet         = TemporalUNet1D(in_channels, base_channels, dropout)
-        self.mc_dropout   = nn.Dropout(p=mc_dropout_rate)
-        self.task_head    = DenseLatentTaskHead(self.unet.out_dim, num_classes)
+        if task_head_type not in ("nonlinear", "linear"):
+            raise ValueError(f"Unknown task_head_type={task_head_type!r}; expected 'nonlinear' or 'linear'")
+        self.num_concepts   = num_concepts
+        self.num_classes    = num_classes
+        self.task_head_type = task_head_type
+        self.unet           = TemporalUNet1D(in_channels, base_channels, dropout)
+        self.mc_dropout     = nn.Dropout(p=mc_dropout_rate)
+        self.task_head      = (
+            DenseLinearLatentTaskHead(self.unet.out_dim, num_classes)
+            if task_head_type == "linear"
+            else DenseLatentTaskHead(self.unet.out_dim, num_classes)
+        )
 
     def forward(
         self,
@@ -817,21 +1089,33 @@ class DenseMultiTask(nn.Module):
         num_classes: int = NUM_SUPERCLASSES,
         dropout: float = 0.15,
         mc_dropout_rate: float = 0.1,
+        concept_temperature: float = 1.0,
+        task_head_type: str = "nonlinear",
     ) -> None:
         super().__init__()
-        self.num_concepts = num_concepts
-        self.num_classes  = num_classes
-        self.unet         = TemporalUNet1D(in_channels, base_channels, dropout)
-        self.mc_dropout   = nn.Dropout(p=mc_dropout_rate)
-        self.concept_proj = nn.Conv1d(self.unet.out_dim, num_concepts * 2, kernel_size=1)
-        self.task_head    = DenseLatentTaskHead(self.unet.out_dim, num_classes)
+        if concept_temperature <= 0.0:
+            raise ValueError(f"concept_temperature must be > 0, got {concept_temperature}")
+        if task_head_type not in ("nonlinear", "linear"):
+            raise ValueError(f"Unknown task_head_type={task_head_type!r}; expected 'nonlinear' or 'linear'")
+        self.num_concepts        = num_concepts
+        self.num_classes         = num_classes
+        self.concept_temperature = float(concept_temperature)
+        self.task_head_type      = task_head_type
+        self.unet                = TemporalUNet1D(in_channels, base_channels, dropout)
+        self.mc_dropout          = nn.Dropout(p=mc_dropout_rate)
+        self.concept_proj        = nn.Conv1d(self.unet.out_dim, num_concepts * 2, kernel_size=1)
+        self.task_head           = (
+            DenseLinearLatentTaskHead(self.unet.out_dim, num_classes)
+            if task_head_type == "linear"
+            else DenseLatentTaskHead(self.unet.out_dim, num_classes)
+        )
 
     def _concept_from_z(self, z: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         B, _, T = z.shape
         out = self.concept_proj(z).view(B, self.num_concepts, 2, T)
         logits   = out[:, :, 0, :]
         log_vars = out[:, :, 1, :].clamp(LOG_VAR_MIN, LOG_VAR_MAX)
-        probs    = torch.softmax(logits, dim=1)
+        probs    = torch.softmax(logits / self.concept_temperature, dim=1)
         return logits, probs, log_vars
 
     def forward(
@@ -875,9 +1159,9 @@ class DenseMultiTask(nn.Module):
         t_probs_f  = task_probs.float().view(M, B, self.num_classes)
         mean_logits = c_logits_f.mean(dim=0)
         mean_std    = torch.exp(0.5 * c_lv_f.mean(dim=0).clamp(-20.0, 6.0))
-        eps = torch.randn(n_mc_aleatoric, B, self.num_concepts, T, device=x.device)
-        al_samples = torch.softmax(mean_logits.unsqueeze(0) + eps * mean_std.unsqueeze(0), dim=2)
-        c_aleatoric_var = al_samples.var(dim=0, unbiased=False)
+        c_aleatoric_var = _aleatoric_probs_var_with_intervention(
+            mean_logits, mean_std, n_mc_aleatoric, self.concept_temperature, None, None
+        )
         c_epistemic_var = c_probs_f.var(dim=0, unbiased=False)
         return {
             "concept_probs_mean": c_probs_f.mean(dim=0),
@@ -902,20 +1186,27 @@ def build_dense_model(cfg: dict) -> nn.Module:
     ri_prob = float(mcfg.get("rand_int_prob", 0.25))
     detach_c = bool(mcfg.get("detach_concepts", False))
     span_len = int(mcfg.get("span_len", 50))
+    temp = float(mcfg.get("concept_temperature", 1.0))
+    task_head = str(mcfg.get("task_head", "nonlinear")).lower()
 
     if mtype == "dense_cbm":
         return DenseSoftSegCBM(
             in_ch, base_ch, num_c, num_cls, drop, mc_drop, ri_prob,
-            detach_concepts=detach_c, span_len=span_len,
+            detach_concepts=detach_c, span_len=span_len, concept_temperature=temp,
+            task_head_type=task_head,
         )
     if mtype == "dense_cem":
         return DenseSoftSegCEM(
-            in_ch, base_ch, num_c, emb_s, num_cls, drop, mc_drop, ri_prob, span_len=span_len
+            in_ch, base_ch, num_c, emb_s, num_cls, drop, mc_drop, ri_prob,
+            span_len=span_len, concept_temperature=temp, task_head_type=task_head,
         )
     if mtype == "dense_blackbox":
-        return DenseBlackBox(in_ch, base_ch, num_c, num_cls, drop, mc_drop)
+        return DenseBlackBox(in_ch, base_ch, num_c, num_cls, drop, mc_drop, task_head_type=task_head)
     if mtype == "dense_multitask":
-        return DenseMultiTask(in_ch, base_ch, num_c, num_cls, drop, mc_drop)
+        return DenseMultiTask(
+            in_ch, base_ch, num_c, num_cls, drop, mc_drop,
+            concept_temperature=temp, task_head_type=task_head,
+        )
     raise ValueError(f"Unknown dense model type: {mtype!r}")
 
 
@@ -938,19 +1229,29 @@ class DenseSoftSegLoss(nn.Module):
         lambda_seg: float = 2.0,
         lambda_dice: float = 0.5,
         lambda_task: float = 1.0,
+        lambda_mutex: float = 0.05,
+        lambda_disjoint: float = 0.1,
+        concept_mode: str = "wave6",
         var_reg_weight: float = 1e-3,
         n_mc_samples: int = 6,
         use_heteroscedastic: bool = True,
         compute_seg: bool = True,
+        concept_temperature: float = 1.0,
     ) -> None:
         super().__init__()
+        if concept_temperature <= 0.0:
+            raise ValueError(f"concept_temperature must be > 0, got {concept_temperature}")
         self.lambda_seg          = lambda_seg
         self.lambda_dice         = lambda_dice
         self.lambda_task         = lambda_task
+        self.lambda_mutex        = lambda_mutex
+        self.lambda_disjoint     = lambda_disjoint
+        self.concept_mode        = concept_mode
         self.var_reg_weight      = var_reg_weight
         self.n_mc_samples        = n_mc_samples
         self.use_heteroscedastic = use_heteroscedastic
         self.compute_seg         = compute_seg
+        self.concept_temperature = float(concept_temperature)
 
     def forward(
         self,
@@ -965,10 +1266,11 @@ class DenseSoftSegLoss(nn.Module):
         if not self.compute_seg:
             zero = torch.zeros((), device=t_log.device)
             return {
-                "total":    self.lambda_task * loss_task,
-                "seg_ce":   zero,
-                "seg_dice": zero,
-                "task":     loss_task,
+                "total":     self.lambda_task * loss_task,
+                "seg_ce":    zero,
+                "seg_dice":  zero,
+                "seg_mutex": zero,
+                "task":      loss_task,
             }
 
         logits = outputs["concept_logits"].float()      # (B, K, T)
@@ -976,12 +1278,13 @@ class DenseSoftSegLoss(nn.Module):
         y_seg  = seg_targets.float()                    # (B, K, T)
 
         # 1. Deterministic soft CE + optional heteroscedastic MC soft cross-entropy
-        log_probs_det = F.log_softmax(logits, dim=1)
+        scaled_logits = logits / self.concept_temperature
+        log_probs_det = F.log_softmax(scaled_logits, dim=1)
         loss_ce_det = -(y_seg * log_probs_det).sum(dim=1).mean()
         if self.use_heteroscedastic:
             stds = torch.exp(0.5 * log_v)
             eps  = torch.randn(self.n_mc_samples, *logits.shape, device=logits.device, dtype=torch.float32)
-            sampled_logits = logits.unsqueeze(0) + eps * stds.unsqueeze(0)
+            sampled_logits = (logits.unsqueeze(0) + eps * stds.unsqueeze(0)) / self.concept_temperature
             log_probs_mc = F.log_softmax(sampled_logits, dim=2)
             loss_ce_mc = -(y_seg.unsqueeze(0) * log_probs_mc).sum(dim=2).mean()
             loss_ce = 0.5 * loss_ce_mc + 0.5 * loss_ce_det
@@ -991,22 +1294,38 @@ class DenseSoftSegLoss(nn.Module):
             loss_var = torch.zeros((), device=t_log.device)
 
         # 2. Soft Dice loss per concept averaged over batch and concepts
-        probs = torch.softmax(logits, dim=1)
+        probs = outputs["concept_probs"].float() if "concept_probs" in outputs else torch.softmax(scaled_logits, dim=1)
         inter = (probs * y_seg).sum(dim=(0, 2))
         denom = probs.sum(dim=(0, 2)) + y_seg.sum(dim=(0, 2))
         loss_dice = (1.0 - (2.0 * inter + 1e-4) / (denom + 1e-4)).mean()
+
+        # 3. Per-timestamp mutual-exclusivity & disjoint-wave constraint loss
+        disjoint_pairs = WAVE6_DISJOINT_PAIRS if (self.concept_mode.lower() == "wave6" and probs.size(1) == 6) else []
+        if self.lambda_mutex > 0.0 or (self.lambda_disjoint > 0.0 and disjoint_pairs):
+            coact_p = (1.0 - (probs ** 2).sum(dim=1)).clamp(min=0.0)
+            coact_y = (1.0 - (y_seg ** 2).sum(dim=1)).clamp(min=0.0)
+            loss_excess = F.relu(coact_p - coact_y).mean()
+            loss_disj = (
+                torch.stack([(probs[:, i, :] * probs[:, j, :]).mean() for (i, j) in disjoint_pairs]).sum()
+                if disjoint_pairs else torch.zeros((), device=t_log.device)
+            )
+            loss_mutex = self.lambda_mutex * loss_excess + self.lambda_disjoint * loss_disj
+        else:
+            loss_mutex = torch.zeros((), device=t_log.device)
 
         total = (
             self.lambda_seg * loss_ce
             + self.lambda_dice * loss_dice
             + self.lambda_task * loss_task
+            + loss_mutex
             + loss_var
         )
         return {
-            "total":    total,
-            "seg_ce":   loss_ce,
-            "seg_dice": loss_dice,
-            "task":     loss_task,
+            "total":     total,
+            "seg_ce":    loss_ce,
+            "seg_dice":  loss_dice,
+            "seg_mutex": loss_mutex,
+            "task":      loss_task,
         }
 
 
@@ -1205,6 +1524,11 @@ def evaluate_dense(
     kl_sum     = 0.0
     argmax_ok  = 0
     n_ts_total = 0
+    simplex_max_err = 0.0
+    coact_sum       = 0.0
+    disjoint_sum    = 0.0
+    single_win_ok   = 0
+    is_wave6        = (K == 6 and list(concept_names) == WAVE6_NAMES)
 
     task_probs_l, task_targs_l = [], []
 
@@ -1245,11 +1569,21 @@ def evaluate_dense(
             t_safe = np.clip(t, 1e-6, 1.0)
             kl_sum += float((t * (np.log(t_safe) - np.log(p_safe))).sum())
 
+            simplex_max_err = max(simplex_max_err, float(np.max(np.abs(p.sum(axis=1) - 1.0))))
+            coact_sum      += float(np.clip(1.0 - np.sum(p * p, axis=1), 0.0, 1.0).sum())
+            single_win_ok  += int((np.max(p, axis=1) >= 0.5).sum())
+            if is_wave6:
+                disjoint_sum += float(sum((p[:, i, :] * p[:, j, :]).sum() for (i, j) in WAVE6_DISJOINT_PAIRS))
+
     metrics: Dict[str, float] = {}
     if has_seg:
         metrics["seg/argmax_acc"] = float(argmax_ok / max(1, n_ts_total))
         metrics["seg/mean_kl"]    = float(kl_sum / max(1, n_ts_total))
         metrics["seg/mean_mae"]   = float(mae_sum.sum() / max(1, n_ts_total * K))
+        metrics["seg/simplex_max_err"]          = float(simplex_max_err)
+        metrics["seg/mutex_coactivation"]       = float(coact_sum / max(1, n_ts_total))
+        metrics["seg/mutex_disjoint_overlap"]   = float(disjoint_sum / max(1, n_ts_total))
+        metrics["seg/mutex_single_winner_rate"] = float(single_win_ok / max(1, n_ts_total))
         soft_dices, hard_dices = [], []
         for k, name in enumerate(concept_names):
             sd = float((2.0 * soft_inter[k] + 1e-6) / (soft_denom[k] + 1e-6))
@@ -1370,7 +1704,7 @@ def evaluate_dense_uncertainty_and_counterfactuals(
     """
     model.eval()
     errs_l, unc_l, bnd_unc_l, int_unc_l = [], [], [], []
-    cf_shifts: Dict[str, List[float]] = {n: [] for n in concept_names if n != "TP"}
+    cf_shifts: Dict[str, List[float]] = {n: [] for n in concept_names}
     seen = 0
 
     for batch in loader:
@@ -1408,8 +1742,6 @@ def evaluate_dense_uncertainty_and_counterfactuals(
             base_out = model(x)
             base_tp = torch.sigmoid(base_out["task_logits"].float())
             for k, cname in enumerate(concept_names):
-                if cname == "TP":
-                    continue
                 ablate_labels = base_out["concept_probs"].clone()
                 ablate_labels[:, k, :] = 0.0
                 mask_k = torch.zeros_like(ablate_labels)
@@ -1530,6 +1862,14 @@ def main() -> None:
     parser.add_argument("--lambda-seg",         type=float, default=2.0)
     parser.add_argument("--lambda-dice",        type=float, default=0.5)
     parser.add_argument("--lambda-task",        type=float, default=1.0)
+    parser.add_argument("--lambda-mutex",       type=float, default=0.05,
+                        help="Per-timestamp excess pairwise mutual-exclusivity penalty")
+    parser.add_argument("--lambda-disjoint",    type=float, default=0.10,
+                        help="Unconditional penalty on physiologically disjoint wave pairs (wave6)")
+    parser.add_argument("--concept-temperature", type=float, default=1.0,
+                        help="Softmax temperature (<1 sharpens mutual exclusivity on the simplex)")
+    parser.add_argument("--task-head",          default="nonlinear", choices=["nonlinear", "linear"],
+                        help="Task predictor architecture: non-linear temporal head vs strictly linear pooled head")
     parser.add_argument("--seed",               type=int,   default=42)
     parser.add_argument("--no-bf16",            action="store_true")
     args = parser.parse_args()
@@ -1578,6 +1918,8 @@ def main() -> None:
             "rand_int_prob": args.rand_int_prob,
             "span_len": args.span_len,
             "detach_concepts": args.detach_concepts,
+            "concept_temperature": args.concept_temperature,
+            "task_head": args.task_head,
         },
         "training": {
             "seed": args.seed,
@@ -1587,6 +1929,8 @@ def main() -> None:
             "lambda_seg": args.lambda_seg,
             "lambda_dice": args.lambda_dice,
             "lambda_task": args.lambda_task,
+            "lambda_mutex": args.lambda_mutex,
+            "lambda_disjoint": args.lambda_disjoint,
             "use_heteroscedastic": not args.no_heteroscedastic,
             "use_bf16": use_bf16,
         },
@@ -1624,8 +1968,12 @@ def main() -> None:
         lambda_seg=args.lambda_seg,
         lambda_dice=args.lambda_dice,
         lambda_task=args.lambda_task,
+        lambda_mutex=args.lambda_mutex,
+        lambda_disjoint=args.lambda_disjoint,
+        concept_mode=args.concept_mode,
         use_heteroscedastic=not args.no_heteroscedastic,
         compute_seg=has_seg,
+        concept_temperature=args.concept_temperature,
     )
     opt_kwargs = dict(lr=args.lr, weight_decay=1e-4)
     if device.startswith("cuda"):

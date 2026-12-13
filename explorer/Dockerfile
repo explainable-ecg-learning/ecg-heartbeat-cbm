@@ -31,6 +31,7 @@ RUN pip install --upgrade pip \
 # Copy only source + explorer assets (models/ and data/ are mounted at runtime)
 COPY src/ /app/src/
 COPY explorer/ /app/explorer/
+COPY assets/ /app/assets/
 COPY config.yaml /app/
 
 # Create mount points and run as non-root user

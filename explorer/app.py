@@ -49,7 +49,14 @@ from data import (  # noqa: E402
     z_normalize,
 )
 from models import CONCEPT_NAMES, build_model  # noqa: E402
-from dense_seg import SUPERCLASS_NAMES, build_dense_model, collapse_soft_seg_targets, get_dense_concept_names  # noqa: E402
+from dense_seg import (  # noqa: E402
+    SUPERCLASS_NAMES,
+    WAVE6_DISPLAY_LABELS,
+    build_dense_model,
+    collapse_soft_seg_targets,
+    get_dense_concept_names,
+    resolve_dense_concept_name,
+)
 from external_data import (  # noqa: E402
     CANONICAL_LEADS,
     canonicalize_leads,
@@ -57,7 +64,7 @@ from external_data import (  # noqa: E402
     load_georgia_metadata,
     map_snomed_to_superclasses,
 )
-from soft_seg import SoftSegArchive, soft_seg_to_wave_curves, soft_window_concept_probs  # noqa: E402
+from soft_seg import SoftSegArchive, soft_seg_to_wave_curves  # noqa: E402
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -697,25 +704,49 @@ def _build_precalc_dense_entry(
                         cs_out[n][t] = 0.0
                 std_line[t] = 0.0
         elif mode in ("ablate", "force") and int_concepts:
-            target = int_concepts[0]
-            ikey = f"{mode}:{target}"
-            if bin_idx >= 0 and (de.get("interventions_win") or {}).get(ikey):
-                patho = _map_win_patho(de["interventions_win"][ikey][bin_idx])
-            elif (de.get("interventions") or {}).get(ikey):
-                patho = dict(de["interventions"][ikey])
-            if mode == "ablate" and target in cp_out:
+            targets: List[str] = []
+            for raw_c in int_concepts:
+                res_c = resolve_dense_concept_name(raw_c, c_names)
+                if res_c is not None and res_c in cp_out and res_c not in targets:
+                    targets.append(res_c)
+            if len(targets) == 1:
+                ikey = f"{mode}:{targets[0]}"
+                if bin_idx >= 0 and (de.get("interventions_win") or {}).get(ikey):
+                    patho = _map_win_patho(de["interventions_win"][ikey][bin_idx])
+                elif (de.get("interventions") or {}).get(ikey):
+                    patho = dict(de["interventions"][ikey])
+            if mode == "ablate" and targets:
+                target_set = set(targets)
+                bg_name = resolve_dense_concept_name("TP", c_names)
+                non_targets = [n for n in c_names if n not in target_set]
                 for t in range(lo, hi):
-                    cp_out[target][t] = 0.0
-                    s = sum(cp_out[n][t] for n in c_names)
-                    denom = max(1e-6, s)
-                    for n in c_names:
-                        cp_out[n][t] = round(cp_out[n][t] / denom, 3)
-                    if cs_out is not None and target in cs_out:
-                        cs_out[target][t] = 0.0
-            elif mode == "force" and target in cp_out:
+                    for tgt in targets:
+                        cp_out[tgt][t] = 0.0
+                        if cs_out is not None and tgt in cs_out:
+                            cs_out[tgt][t] = 0.0
+                    s = sum(cp_out[n][t] for n in non_targets)
+                    if s > 1e-6:
+                        for n in non_targets:
+                            cp_out[n][t] = round(cp_out[n][t] / s, 3)
+                    elif bg_name and bg_name in non_targets:
+                        for n in non_targets:
+                            cp_out[n][t] = 1.0 if n == bg_name else 0.0
+                    elif non_targets:
+                        unif = round(1.0 / len(non_targets), 3)
+                        for n in non_targets:
+                            cp_out[n][t] = unif
+                    else:
+                        unif_all = round(1.0 / max(1, len(c_names)), 3)
+                        for n in c_names:
+                            cp_out[n][t] = unif_all
+                    if cs_out is not None and c_names:
+                        std_line[t] = round(sum(cs_out[n][t] for n in c_names) / len(c_names), 4)
+            elif mode == "force" and targets:
+                target_set = set(targets)
+                force_val = round(1.0 / len(targets), 3)
                 for t in range(lo, hi):
                     for n in c_names:
-                        cp_out[n][t] = 1.0 if n == target else 0.0
+                        cp_out[n][t] = force_val if n in target_set else 0.0
                         if cs_out is not None:
                             cs_out[n][t] = 0.0
                     std_line[t] = 0.0
@@ -726,6 +757,7 @@ def _build_precalc_dense_entry(
         "has_seg":                True,
         "supports_interventions": bool(de.get("supports_interventions")),
         "concept_names":          c_names,
+        "concept_display_labels": {n: WAVE6_DISPLAY_LABELS.get(n, n) for n in c_names},
         "concept_probs":          cp_out,
         "concept_stds":           cs_out,
         "seg_spans":              (None if mode else de.get("seg_spans")),
@@ -1000,6 +1032,10 @@ app.add_middleware(
 
 _static_dir = Path(__file__).parent / "static"
 app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
+
+_assets_dir = REPO_ROOT / "assets"
+if _assets_dir.is_dir():
+    app.mount("/assets", StaticFiles(directory=str(_assets_dir)), name="assets")
 
 
 @app.get("/")
@@ -1819,23 +1855,25 @@ def dense_infer(req: DenseInferRequest):
                     im = torch.zeros((1, 1, T), device=DEVICE)
                     im[:, :, span_lo:span_hi] = 1.0
                 elif mode in ("ablate", "force") and req.intervene_concepts:
-                    il = base_out["concept_probs"].clone()
-                    im = torch.zeros_like(il)
-                    has_match = False
-                    for cname in req.intervene_concepts:
-                        if cname not in m_c_names:
-                            continue
-                        has_match = True
-                        k = m_c_names.index(cname)
+                    matched_k = []
+                    for raw_cname in req.intervene_concepts:
+                        cname = resolve_dense_concept_name(raw_cname, m_c_names)
+                        if cname is not None:
+                            k = m_c_names.index(cname)
+                            if k not in matched_k:
+                                matched_k.append(k)
+                    if matched_k:
+                        il = base_out["concept_probs"].clone()
+                        im = torch.zeros_like(il)
                         if mode == "ablate":
-                            il[:, k, span_lo:span_hi] = 0.0
-                            im[:, k, span_lo:span_hi] = 1.0
+                            for k in matched_k:
+                                il[:, k, span_lo:span_hi] = 0.0
+                                im[:, k, span_lo:span_hi] = 1.0
                         else:
                             il[:, :, span_lo:span_hi] = 0.0
-                            il[:, k, span_lo:span_hi] = 1.0
                             im[:, :, span_lo:span_hi] = 1.0
-                    if not has_match:
-                        il, im = None, None
+                            for k in matched_k:
+                                il[:, k, span_lo:span_hi] = 1.0
 
             if not m_has_seg:
                 if req.include_epistemic:
@@ -1894,6 +1932,7 @@ def dense_infer(req: DenseInferRequest):
             "has_seg":                True,
             "supports_interventions": m_can_int,
             "concept_names":          m_c_names,
+            "concept_display_labels": {n: WAVE6_DISPLAY_LABELS.get(n, n) for n in m_c_names},
             "concept_probs":          {name: np.round(cp[i], 3).tolist() for i, name in enumerate(m_c_names)},
             "concept_stds":           {name: np.round(cs[i], 3).tolist() for i, name in enumerate(m_c_names)},
             "mean_std_timeline":      np.round(cs.mean(axis=0), 4).tolist(),

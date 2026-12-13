@@ -8,28 +8,33 @@ Interpretable 12-lead ECG analysis on [PTB-XL](https://physionet.org/content/ptb
 
 ## Model Families & Architecture
 
-This repository implements **three complementary interpretable ECG paradigms**:
+This repository centers on **Per-Timestamp Dense 1D U-Net Soft-Segmentation (`100 Hz`)** as the **primary modeling paradigm and storyline**, paired with two comparison baselines (**Window-Level Sliding-Window Heatmap** and **Record-Level Clinical Pathology**):
 
 ```
-1. Window-Level Heartbeat Completeness (1.0 s @ 500 Hz, 10 concepts)
-   (B, 12, 500) ─▶ TemporalEncoder (1D ResNet → GAP → z ∈ ℝ⁵¹²)
-        ├─▶ CBM + RandInt ("cbm") : ECGConceptLayer (μ_k, log σ²_k) ─▶ UncertaintyClassifier
-        ├─▶ CEM + RandInt ("cem") : ConceptEmbeddingLayer (c⁺_k, c⁻_k ∈ ℝ¹⁶, μ_k, log σ²_k) ─▶ CEMClassifier
-        └─▶ Black-Box ("blackbox"): Linear(512, 1)
-
-2. Per-Timestamp Dense Soft-Segmentation + 5-Class Pathology (10.0 s @ 100 Hz)
+1. [PRIMARY] Per-Timestamp Dense Soft-Segmentation + 5-Class Pathology (10.0 s @ 100 Hz)
    (B, 12, 1000) ─▶ TemporalUNet1D (1D ResNet U-Net → Z ∈ ℝ⁶⁴ˣ¹⁰⁰⁰, 10 ms resolution)
         ├─▶ DenseSoftSegCBM ("dense_cbm"): per-timestamp p(c_t | x) ∈ Δ⁶ˣ¹⁰⁰⁰ & log σ²_{k,t}
-        │                                  ─▶ mask-only temporal head ─▶ 5 pathologies
-        └─▶ DenseSoftSegCEM ("dense_cem"): per-timestamp c⁺_{k,t}, c⁻_{k,t} ∈ ℝ¹⁶ + scorer
-                                           ─▶ mixed ĉ_{k,t} (w/ temporal RandInt) ─▶ attention head ─▶ 5 pathologies
+        │                                  ─▶ DenseMaskTaskHead (non-linear 1D CNN + attn → Linear) ─▶ 5 pathologies
+        ├─▶ DenseSoftSegCEM ("dense_cem"): per-timestamp c⁺_{k,t}, c⁻_{k,t} ∈ ℝ¹⁶ + scorer
+        │                                  ─▶ mixed ĉ_{k,t} (w/ temporal RandInt) ─▶ DenseCEMTaskHead (grouped Conv1d + attn → Linear) ─▶ 5 pathologies
+        └─▶ DenseMultiTask / DenseBlackBox: Z ─▶ DenseLatentTaskHead (Conv1d + attn → Linear) ─▶ 5 pathologies
+
+2. [SECONDARY BASELINE] Window-Level Heartbeat Completeness / Heatmap (1.0 s @ 500 Hz, 10 concepts)
+   (B, 12, 500) ─▶ TemporalEncoder (1D ResNet → GAP → z ∈ ℝ⁵¹²)
+        ├─▶ CBM + RandInt ("cbm") : ECGConceptLayer (μ_k, log σ²_k) ─▶ UncertaintyClassifier (Linear)
+        ├─▶ CEM + RandInt ("cem") : ConceptEmbeddingLayer (c⁺_k, c⁻_k ∈ ℝ¹⁶, μ_k, log σ²_k) ─▶ CEMClassifier (Linear)
+        └─▶ Black-Box ("blackbox"): Linear(512, 1)
 
 3. Record-Level Clinical Pathology Bottleneck (10.0 s @ 100 Hz, 20 clinical concepts)
-   (B, 12, 1000) ─▶ AttentionTemporalEncoder ─▶ 20 concepts (concepts.parquet) ─▶ 5 pathologies
+   (B, 12, 1000) ─▶ AttentionTemporalEncoder ─▶ 20 concepts (concepts.parquet) ─▶ Linear(D, 5) ─▶ 5 pathologies
 ```
 
+- **Per-Timestamp Concepts (`src/dense_seg.py`)**: `wave6` (`[P, PQ, QRS, ST, T, TP]`—where the 6th concept **`TP (Blank / BG)`** explicitly covers the isoelectric blank/background gap between heartbeats, T-offset → next P-onset, partitioning all 24 Zenodo/ECGdeli classes into a mutually exclusive probability simplex $p_{k,t} \in [0,1], \sum_k p_{k,t} = 1$ at every 10 ms timestamp) or `fiducial24` (all 24 onset/peak/offset classes), predicting **5 PTB-XL diagnostic superclasses** (`NORM, MI, STTC, CD, HYP`). Enforces exact mutually-exclusive simplex projection on single-channel/partial/ablation interventions (`_apply_dense_intervention`, supporting `"TP"`/`"BG"`/`"blank"`/`"background"` aliases), differentiable excess pairwise co-activation + physiologically disjoint-wave regularization (`--lambda-mutex`, `--lambda-disjoint`, `--concept-temperature`), and simplex/mutual-exclusivity audit metrics in `evaluate_dense`.
+- **Heatmap (Sliding Window) vs. Per-Timestamp Dense Segmentation**:
+  - *Sliding-window heatmaps* (`1.0 s` windows) predict co-occurring wave-presence labels, so **mutual exclusivity cannot be structurally enforced** within a beat window and inter-beat blank intervals (`TP`) or exact wave boundaries are not localized.
+  - *Per-timestamp dense segmentation* (`10 ms` simplex `Δ^6`) enforces **strict mutual exclusivity at every timestamp**, models **`TP (Blank / BG)`** explicitly, recovers clinical `PR / QRS / QT / HR` intervals directly, enables localized wave-mask interventions, and yields sharp boundary uncertainty `σ(t)`—making segmentation both structurally superior and the cleaner end-to-end clinical storyline.
+- **Task Predictors (Linear vs. Non-Linear)**: Window-level heads (`UncertaintyClassifier`, `CEMClassifier`, `BlackBoxWithUncertainty`) and record-level pathology heads (`PathologyCBM`, `PathologyCEM`, `PathologyBlackBox`) are strictly **linear** (`nn.Linear`). In contrast, 100 Hz dense heads (`DenseMaskTaskHead`, `DenseCEMTaskHead`, `DenseLatentTaskHead`) use **non-linear temporal neural heads** (`Conv1d + BatchNorm + ReLU` + gated `Tanh` attention pooling + `Linear`) to aggregate 1,000-timestamp timelines. A strictly **linear** pooled dense ablation (`--task-head linear`, `DenseLinearMaskTaskHead` / `DenseLinearCEMTaskHead` / `DenseLinearLatentTaskHead`) is evaluated below in Section 2.
 - **Window-Level Concepts (`src/models.py`)**: `[P, Q, R, S, T, U, PR, QRS, ST, QT]`, supervised via NeuroKit2 or [Zenodo 7610236](https://zenodo.org/records/7610236) (`KIT-IBT/ECGdeli` U-Net; `U`-wave automatically confidence-masked via `w_U = 0`).
-- **Per-Timestamp Concepts (`src/dense_seg.py`)**: `wave6` (`[P, PQ, QRS, ST, T, TP]` partitioning all 24 Zenodo/ECGdeli classes into a probability simplex at every 10 ms timestamp) or `fiducial24` (all 24 onset/peak/offset classes), predicting **5 PTB-XL diagnostic superclasses** (`NORM, MI, STTC, CD, HYP`).
 - **Uncertainty & Faithfulness**: Heteroscedastic concept heads (aleatoric) + BatchNorm-safe MC-Dropout (epistemic), test-time concept interventions (uncertainty-guided vs. random), Counterfactual Flip Rate, and Oracle Impurity Score (OIS).
 
 ---
@@ -98,6 +103,27 @@ Per-timestamp `wave6` (`[P, PQ, QRS, ST, T, TP]`) and `fiducial24` evaluation ag
 - **Mask sharpness vs. boundary uncertainty (`DenseCEM` & heteroscedastic loss)**: `dense_cem` yields the best segmentation error-detection AUROC (`0.8884`) and strongest boundary/interior `σ` peak ratio (`2.23×`). Removing the heteroscedastic MC loss (`dense_cem_nohetero`) sharpens narrow `PQ` (`0.784 → 0.820`) at the expense of error detection (`0.8884 → 0.8604`) and boundary contrast (`2.23× → 1.86×`).
 - **Fine-grained `fiducial24` scaling**: `dense_cbm_fiducial24` scales cleanly to all 24 onset/peak/offset classes (`94.38%` acc, `0.8428` Macro-Dice, `0.8883` pathology AUROC), whereas `dense_cem_fiducial24` degrades on rare brief fiducials (`0.7215` Macro-Dice) due to `24×16`-dimensional embedding capacity competition.
 
+#### Per-Pathology 3-Seed Variance (PTB-XL Test Fold 10, `mean ± std`)
+
+| Model Family (`n=3`) | Macro AUROC | `NORM` | `MI` | `STTC` | `CD` | `HYP` |
+|---|---:|---:|---:|---:|---:|---:|
+| `dense_blackbox` | `0.9130 ± 0.0010` | `0.9448 ± 0.0004` | `0.9236 ± 0.0027` | `0.9327 ± 0.0007` | `0.9226 ± 0.0014` | `0.8412 ± 0.0059` |
+| `dense_multitask` | `0.9154 ± 0.0015` | `0.9441 ± 0.0017` | `0.9265 ± 0.0032` | `0.9332 ± 0.0027` | `0.9307 ± 0.0011` | `0.8426 ± 0.0059` |
+| `dense_cbm_joint` | `0.9090 ± 0.0022` | `0.9420 ± 0.0022` | `0.9243 ± 0.0037` | `0.9311 ± 0.0013` | `0.9271 ± 0.0043` | `0.8203 ± 0.0060` |
+| `dense_cbm_detached` | `0.8658 ± 0.0005` | `0.9170 ± 0.0007` | `0.8469 ± 0.0004` | `0.9149 ± 0.0004` | `0.8629 ± 0.0026` | `0.7872 ± 0.0041` |
+| `dense_cem` | `0.9013 ± 0.0012` | `0.9383 ± 0.0006` | `0.9118 ± 0.0092` | `0.9248 ± 0.0043` | `0.9179 ± 0.0045` | `0.8138 ± 0.0069` |
+
+#### Linear vs. Non-Linear Dense Task Predictor Ablation (`--task-head linear`, Seed 42)
+
+| Model Family | Non-Linear Head Path AUROC | Linear Head Path AUROC | Δ AUROC | Non-Linear Dice | Linear Dice |
+|---|---:|---:|---:|---:|---:|
+| `DenseCBM (Detached)` | `0.8652` | `0.7094` | `-0.1558` | `0.9477` | `0.9484` |
+| `DenseCBM (Joint)` | `0.9115` | `0.8103` | `-0.1012` | `0.9334` | `0.9117` |
+| `DenseCEM` | `0.9019` | `0.9072` | `+0.0052` | `0.9361` | `0.9329` |
+| `DenseMultiTask` | `0.9144` | `0.9110` | `-0.0033` | `0.9378` | `0.9379` |
+
+> Reading pathology directly from pure soft-segmentation masks (`DenseCBM Detached`) requires a **non-linear temporal head** to capture beat-to-beat timing and ST/T morphology (`0.8652` vs. `0.7094` with linear summary stats), whereas `DenseCEM` and `DenseMultiTask` already encode non-linear per-timestamp embeddings (`16-D` / `64-D`) so a linear mean-pooled head matches non-linear attention (`0.9072` and `0.9110`).
+
 ### 2c. Zero-Shot External Validation (Georgia 12-Lead ECG)
 PTB-XL-trained **Dense CBM / CEM / MultiTask** (`100 Hz`, no fine-tuning) and **Window SoftSeg CBM / CEM** (`500 Hz`) evaluated zero-shot across **8,770 audited `0_clean` US clinical ECGs** from **Georgia 12-Lead ECG** (`data/georgia_ecg`, [ecg-data-repo](https://github.com/explainable-ecg-learning/ecg-data-repo); `500 Hz` polyphase-resampled → `100 Hz`, canonical leads) against independent **NeuroKit2 500 Hz DWT** delineation (`n = 997` Georgia vs. `n = 499` PTB-XL Fold-10 baseline) and cardiologist **SNOMED-CT** labels:
 
@@ -114,7 +140,50 @@ PTB-XL-trained **Dense CBM / CEM / MultiTask** (`100 Hz`, no fine-tuning) and **
 
 - **Segmentation generalizes zero-shot without QRS/P degradation**: Zero-shot `QRS` (`0.967–0.969` F1, `8.4–8.7 ms` MAE) and non-AF `P` (`0.942–0.948` F1) match or slightly exceed the in-domain PTB-XL Fold-10 baseline, with `98.85%–99.35%` valid cardiac-cycle transition ordering, `3.5 bpm` HR MAE (`0.18 bpm` median error, `r = 0.811`), and `96.4%–97.0%` pairwise agreement across all `8.77M` Georgia timestamps.
 - **Zero-shot wave spans recover textbook clinical electrophysiology**: Across all `8,770` clean Georgia records, predicted `QRS` widens from `120 ms` (`NSR`) to `150 ms` (`LBBB`, **AUROC `0.986`**) and `140 ms` (`RBBB`, `0.927`); predicted `PR` shifts from `160 ms` to `220 ms` in 1st-degree AV block (`IAVB`, **AUROC `0.903`**); and `QT` shifts from `400 ms` to `440 ms` in `LQT` (`0.760`).
-- **Pathology & window-level transfer**: Zero-shot 4-class pathology transfer (`NORM, STTC, CD, HYP`; excluding `MI` where pure SNOMED `MI` has only `n=6` positives in Georgia) reaches **`0.8276` AUROC** with `DenseCEM` (slightly ahead of `DenseBlackBox` at `0.8257`). At `500 Hz` (`3,217` windows across `200` Georgia records), `cbm_softseg_masked` and `cem_softseg` reach `0.9797` and `0.9813` shared concept Macro-F1 (`0.8632` and `0.8729` heartbeat completeness AUROC).
+- **Pathology & window-level transfer**: Zero-shot 4-class pathology transfer (`NORM, STTC, CD, HYP`; excluding `MI` where pure SNOMED `MI` has only `n=6` positives in Georgia) reaches **`0.8276` AUROC** with `DenseCEM` (slightly ahead of `DenseBlackBox` at `0.8257`). Across **3 seeds (`s42, s43, s44`)** on all `8,770` clean Georgia ECGs, zero-shot variance remains tight:
+  - `DenseCEM` (`n=3`): 4-class Path AUROC `0.8286 ± 0.0099` (`NORM 0.8767 ± 0.0092`, `STTC 0.8334 ± 0.0201`, `CD 0.9127 ± 0.0034`, `HYP 0.6916 ± 0.0148`), Canon. Cycle `99.39 ± 0.05%`, `LBBB` `0.979 ± 0.012`, `IAVB` `0.893 ± 0.024`.
+  - `DenseCBM (Detached)` (`n=3`): 4-class Path AUROC `0.8146 ± 0.0014` (`NORM 0.8699 ± 0.0002`, `STTC 0.8416 ± 0.0009`, `CD 0.8879 ± 0.0045`, `HYP 0.6588 ± 0.0013`), Canon. Cycle `98.84 ± 0.02%`, `LBBB` `0.986 ± 0.001`, `IAVB` `0.871 ± 0.006`.
+  - `DenseCBM (Joint)` (`n=3`): `0.8261 ± 0.0040` | `DenseMultiTask` (`n=3`): `0.8304 ± 0.0040` | `DenseBlackBox` (`n=3`): `0.8263 ± 0.0007`.
+  - At `500 Hz` (`3,217` windows across `200` Georgia records), `cbm_softseg_masked` and `cem_softseg` reach `0.9797` and `0.9813` shared concept Macro-F1 (`0.8632` and `0.8729` heartbeat completeness AUROC).
+
+### 2d. Learned Concept Encoder vs. NeuroKit2 Delineation Methods & Uncertainty Advantage
+Why train a learned 12-lead dense encoder instead of plugging in a deterministic signal-processing library? Evaluated across **300 stratified PTB-XL Test Fold 10 records** (`AF=86, BBB=107, STT/MI/HYP=154, NORM=76`) against Zenodo 7610236 reference wave centers (`experiments/audit_nk2_failures.py`):
+
+| Method / Model | Crash / Fail Rate | `QRS` F1 (`±150ms`) | `P` F1 (`±150ms`, non-AF) | `T` F1 (`±150ms`) | `T` MAE (ms) |
+|---|---:|---:|---:|---:|---:|
+| **`DenseCBM (Detached, s42)`** | **0.0%** | **0.996** | **0.972** | **0.975** | **4.5 ms** |
+| **`DenseCEM (s42)`** | **0.0%** | **0.994** | **0.967** | **0.974** | **5.9 ms** |
+| `NeuroKit2 dwt` | 0.3% | 0.956 | 0.922 | 0.817 | 43.7 ms |
+| `NeuroKit2 cwt` | 0.3% | 0.956 | 0.771 | 0.770 | 34.3 ms |
+| `NeuroKit2 peak` | 0.3% | 0.956 | 0.912 | 0.866 | 36.0 ms |
+| `NeuroKit2 prominence` | 0.0% | 0.956 | 0.921 | 0.851 | 33.2 ms |
+| `NeuroKit2 dwt` *(multi-lead best of I/II/V2/V5)* | 0.0% | 0.963 | 0.930 | 0.840 | 45.0 ms |
+
+![NeuroKit2 Multi-Method Failure Cases vs. Dense Encoder](assets/nk2_failure_cases.png)
+*PTB-XL Fold-10 failure audit (`experiments/audit_nk2_failures.py`): `#3582` (`IMI, ASMI, CRBBB, ABQRS`, where NK2 `dwt/cwt/peak` crash and `prominence` scores `0.174` T-F1 vs. our `1.000`), `#18121` (`IRBBB, STD_, SR`), `#15180` (`IMI, ABQRS, AFIB`), and high-`σ(t)` triage `#16920` (`CLBBB, STACH`).*
+
+- **Concrete library failure cases & fairness controls**: Across the 300 Fold-10 records (counting crashed NK2 records as false negatives), we found **13 T-wave failures** (`T` F1 `≥0.85` for our encoder vs. `≤0.50` NK2 mean, e.g. `#3582` where `dwt`/`cwt`/`peak` crash with `ValueError`, `#18916` `CLBBB` inverted T-waves `0.00–0.46` vs. `1.000`), **3 non-AF P-wave failures** (`#18121`, `#16239`), and **5 QRS/BBB or crash cases** (`#18121` `IRBBB` where NK2 misses R-peaks `QRS=0.000` vs. `1.000`). Even under **Lead-II-only Zenodo GT** (`collapse_soft_seg_targets(..., lead_idx=1)`), `DenseCBM (Detached)` / `DenseCEM` achieve `0.993 / 0.991` (`QRS`), `0.954 / 0.950` (`P`), `0.958 / 0.957` (`T`) vs. `0.952 / 0.903 / 0.777` (`NK2 dwt` Lead II) and `0.961 / 0.912 / 0.796` (`NK2 dwt` multi-lead)—while teacher-independent checks (NK2 crashes, canonical cycle rates, and Georgia `LBBB`/`IAVB` AUROCs) avoid Zenodo distillation bias (e.g., Zenodo/our models emit ~17.0–17.2 P-masks/AFIB record vs. 10.9–14.0 in NK2).
+- **Calibrated uncertainty `σ(t)` & expert-review triage**: Unlike deterministic NeuroKit2 methods, `DenseCEM` outputs per-timestamp `σ(t)` (`Seg Err-Det AUROC = 0.8558` on the 300-record audit, `1.86×` higher `σ(t)` on segmentation mismatches and **`1.29×` higher `σ(t)`** where our encoder disagrees with NeuroKit2 `dwt`). High-`σ(t)` triage surfaces these T-wave and atrial/P-wave ambiguities (`#16920`, `#20966`, `#449`) for clinical expert review (`experiments/results/nk2_failure_audit.json`).
+
+### 2e. Unclean / Noisy PTB-XL Quality-Tier Robustness (All 2,198 Fold-10 Records)
+Evaluated across **all 2,198 PTB-XL Test Fold 10 records** stratified by audited quality severity tier and artifact flags (`ecg-data-repo/ptbxl/quality/error_labels.csv`) using `experiments/audit_ptbxl_noisy.py`:
+
+| Quality Tier / Artifact Subset (`n`) | `DenseCBM (Det.)` F1 | `DenseCEM` F1 | `NK2 DWT` F1 (Fail) | `NK2 Peak` F1 | `NK2 Prom.` F1 | `NK2 CWT` F1 | `DenseCBM` vs. Best NK2 (W/T/L) | `DenseCEM` `σ̄(t)` |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `0_clean` (`1,296`) | **0.990** | 0.989 | 0.924 (`0.0%`) | 0.933 | 0.938 | 0.858 | `867 / 426 / 3` | `0.0155` |
+| `1_minor_warning` (`526`) | **0.984** | 0.982 | 0.905 (`0.0%`) | 0.916 | 0.927 | 0.835 | `348 / 177 / 1` | `0.0171` |
+| `2_moderate_anomaly` (`281`) | **0.971** | 0.967 | 0.882 (`0.7%`) | 0.899 | 0.888 | 0.827 | `211 / 68 / 2` | `0.0206` |
+| **`3_severe_error` (`95`)** | **0.968** | 0.963 | 0.850 (`2.1%`) | 0.869 | 0.865 | 0.795 | **`71 / 24 / 0`** | `0.0201` |
+| `err_art_static_noise` (`316`) | **0.976** | 0.973 | 0.895 (`0.0%`) | 0.911 | 0.917 | 0.844 | `211 / 105 / 0` | `0.0177` |
+| `err_art_baseline_drift` (`236`) | **0.979** | 0.978 | 0.906 (`0.0%`) | 0.919 | 0.920 | 0.835 | `157 / 78 / 1` | `0.0170` |
+| `err_art_burst_noise` (`40`) | **0.960** | 0.957 | 0.883 (`0.0%`) | 0.906 | 0.910 | 0.839 | `28 / 12 / 0` | `0.0180` |
+| `err_art_pacemaker` (`29`) | **0.940** | 0.931 | 0.712 (`6.9%`) | 0.741 | 0.752 | 0.579 | **`27 / 2 / 0`** | `0.0297` |
+| `err_seg_high_uncertainty` (`131`) | **0.946** | 0.939 | 0.786 (`3.1%`) | 0.815 | 0.792 | 0.724 | **`117 / 14 / 0`** | `0.0283` |
+
+![Unclean PTB-XL Quality-Tier Robustness](assets/ptbxl_noisy_comparison.png)
+*Top: Macro 3-wave F1 (`±150 ms`, crash-penalized) across quality tiers (`0_clean → 3_severe_error`), artifact subtypes, and `DenseCEM` `σ(t)` escalation. Bottom: Distinct noisy/severe-error Fold-10 waveforms (`#38` burst noise, `#8263` pacemaker where all 4 NK2 methods crash vs. our `1.00`, and `#1456` `3_severe_error` `ISC_` where NK2 misses T-waves).*
+
+- **Zero head-to-head losses against NK2 `dwt` across all 2,198 records (`1,705 wins / 493 ties / 0 losses`)**, and **`1,497 wins / 695 ties / 6 losses`** (`0.27%`) even against per-record **best-of-4** NeuroKit2 (`0` noisy/unclean records where NK2 outperforms `DenseCBM` by `≥0.15`). Under `3_severe_error` (`n=95`), `DenseCBM` degrades by only `−0.022` (`0.990 → 0.968`, `99.1%` canonical cycle rate) vs. `−0.074` for NK2 `dwt` (`0.924 → 0.850`, `2.1%` crash rate), and on `pacemaker` (`n=29`) reaches `0.940` vs. `0.579–0.752` (`6.9%` NK2 crash rate). `DenseCEM` `σ(t)` reliably flags `err_seg_high_uncertainty` (`AUROC = 0.980`).
 
 ### 3. Record-Level 5-Class PTB-XL Pathology (`src/pathology.py`, 20 clinical concepts)
 
@@ -169,11 +238,12 @@ bash experiments/run_eval.sh  --run-dir models/cem_softseg --split test --interv
 
 ### 3. Inference Showcase Notebook
 
-Open [cbm_inference.ipynb](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/cbm_inference.ipynb) for an executed, end-to-end visual walkthrough comparing:
-- Window-level **CBM + RandInt** vs. **CEM** sliding-window activations against Zenodo 7610236 soft masks
-- Live counterfactual concept overrides, test-set intervention curves, and learned concept importance
-- Per-timestamp **DenseSoftSegCBM** vs. **DenseSoftSegCEM** (`100 Hz`) wave masks, boundary uncertainty decomposition `σ(t)`, and live temporal wave-mask interventions on 5-class cardiac pathology
-- Challenging Fold-10 clinical ECGs (`AFIB`, `CLBBB/CRBBB`, `MI`)
+Open [cbm_inference.ipynb](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/cbm_inference.ipynb) for an executed, end-to-end visual walkthrough structured around the Segmentation-first storyline:
+- **Section 1 — Benchmarks & Predictor Ablation**: 3-seed Fold-10 dense metrics, per-pathology variance (`NORM, MI, STTC, CD, HYP`), linear vs. non-linear dense task head ablation (`--task-head linear`), and secondary window-level baselines
+- **Section 2 — Primary Per-Timestamp Dense Soft-Segmentation (`100 Hz`)**: `DenseSoftSegCEM` vs. `DenseSoftSegCBM (Detached)` across all 6 simplex concepts including `TP (Blank / BG)`, aleatoric + epistemic boundary uncertainty `σ(t)`, clinical interval extraction (`PR / QRS / QT / HR`), and live mutually-exclusive interventions (`Apply GT Masks`, `Ablate ST → 0`, `Force TP (Blank/BG) → 1`)
+- **Section 3 — Dense Encoder vs. NeuroKit2 (`dwt`/`cwt`/`peak`/`prominence`) & Unclean/Noisy PTB-XL Robustness**: multi-method failure cases (`#3582`, `#18916`, `#8263`) and 2,198-record severity-tier comparison (`0_clean` → `3_severe_error`)
+- **Section 4 — Zero-Shot Georgia 12-Lead OOD Showcase**: 3-seed variance and curated `NSR` / `AF+RBBB` / `LBBB` clinical zooms
+- **Sections 5–6 — Challenging Clinical ECGs (`AFIB`, `BBB`, `MI`) & Secondary Window-Level Baseline**: side-by-side Dense CEM vs. Window CEM comparison, `cbm_softseg_masked` (`U`-wave masked) counterfactual overrides, and Fold-10 intervention curves
 
 ### 4. Interactive Web Explorer (Local, Docker & Vercel)
 
@@ -198,12 +268,10 @@ python3 -m http.server 8041 --directory explorer/vercel
 .venv_new/bin/python explorer/convert_numpy.py path/to/ecgs.npz --dataset-id my_cohort --dataset-label "My Cohort" --fs 500
 ```
 
-The Explorer (`http://127.0.0.1:8040`) features a minimal editorial UI, dataset switcher (**PTB-XL** ↔ **Georgia 12-Lead OOD**), live model comparison, and strict JSON validation:
+The Explorer (`http://127.0.0.1:8040`) features a minimal editorial UI, dataset switcher (**PTB-XL** ↔ **Georgia 12-Lead OOD**), live model comparison, and strict JSON validation, organized top-to-bottom:
 - **Dataset & Record Controls**: Switch dynamically between **PTB-XL** (`Fold 10` / `Fold 9`) and **Georgia 12-Lead (OOD)** filtered by quality tier (`0_clean`..`3_severe_error`), condition (`NORM, STTC, CD, HYP, AFIB, BBB, IAVB, LQT`), or search (`E00021`, `E00005`, `E10019` pinned at top).
-- **Waveform & Sliding-Window View**: 12-lead selector, draggable 1.0 s window, Play/Pause sweep, per-timestamp **Waveform Seg Shading** (`Dense CEM`, `Dense CBM`, `Zenodo GT`), Primary vs. Compare overlays, and concept heatmap.
-- **Window Pipeline & Live Interventions**: Clickable concept pills (`Auto → 1 → 0`), `±1σ` uncertainty bars, and optional MC-Dropout epistemic decomposition.
-- **Per-Timestamp Soft Segmentation & 5-Class Pathology**: 3-way comparison (`DenseCEM`, `DenseCBM`, `DenseBlackBox`) with live predicted `PR / QRS / QT / HR` clinical intervals, synchronized boundary uncertainty strip `σ(t)`, hover readout, and wave-mask interventions (`Auto → Ablate 0 → Force 1` or `Apply GT Masks` on PTB-XL).
-- **Test & Zero-Shot Benchmarks**: Live side-by-side PTB-XL Fold-10 and Georgia 12-Lead Zero-Shot (`8,770` clean ECGs) benchmark tables alongside Concept Intervention Curves.
+- **Part I (Top) — Traditional Sliding-Window Heartbeat CBM / CEM**: 12-lead 500 Hz waveform with a draggable `1.0 s` window box, an explicit range **Window Slider** (`◀ / ▶` step controls + scrubber) paired with a live inline 10-concept & completeness strip (click-to-intervene), Play/Pause sweep, synchronized activation timeline & concept heatmap, full bottleneck diagram with `±1σ` uncertainty bars, global concept-to-task weights, and optional MC-Dropout epistemic decomposition.
+- **Part II (Bottom) — Per-Timestamp Soft-Segmentation CBM / CEM & Visualization Figures**: 100 Hz dense wave-segmentation canvas (`DenseCEM`, `DenseCBM`, `Zenodo GT`) including the toggleable **`Blank/BG (TP)`** inter-beat background curve/shading and live `Σ=1.00` simplex hover readout, synchronized boundary uncertainty strip `σ(t)`, live predicted `PR / QRS / QT / HR` clinical intervals, 3-way pathology comparison (`DenseCEM`, `DenseCBM`, `DenseBlackBox`) with wave-mask interventions (`Auto → Ablate 0 → Force 1` including `TP (BG)`, or `Apply GT Masks` on PTB-XL), an interactive **Visualization Figures Gallery** (filterable across Segmentation CBM/CEM and Window CBM/CEM figures with full-resolution lightbox preview), plus PTB-XL Fold-10 vs. Georgia 12-Lead Zero-Shot (`8,770` clean ECGs) benchmark tables, Concept Intervention Curves, and per-concept/leakage breakdowns.
 
 ---
 
@@ -228,6 +296,8 @@ experiments/
   run_pathology.sh       — Record-level 5-class PTB-XL pathology (CBM / CEM / Black-Box)
   eval_external_georgia.py — Zero-shot external evaluation on Georgia 12-Lead ECG (ecg-data-repo)
   plot_external_georgia.py — Editorial waveform + OOD benchmark figure generator (assets/external_georgia_segmentation.png)
+  audit_nk2_failures.py    — Fold-10 multi-method NeuroKit2 (`dwt`/`cwt`/`peak`/`prominence`) failure & `σ(t)` triage audit
+  audit_ptbxl_noisy.py     — Full Fold-10 (`2,198` records) unclean / noisy quality-tier audit vs. NeuroKit2
   collect_results.py     — Aggregates single-run & multi-seed metrics into experiments/results/summary.{json,md}
   results/               — Saved experiment outputs & summary.{json,md} (.gitkeep tracked)
 src/

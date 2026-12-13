@@ -223,3 +223,5 @@ experiments/results/*
 !experiments/results/summary.json
 !experiments/results/summary.md
 !experiments/results/external_georgia_eval.json
+!experiments/results/nk2_failure_audit.json
+!experiments/results/ptbxl_noisy_audit.json

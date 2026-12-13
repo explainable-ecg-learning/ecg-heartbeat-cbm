@@ -627,6 +627,348 @@ class TestECGModelsAndPipeline(unittest.TestCase):
             exp_app.PRECALC_DIR = orig_precalc
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def test_explorer_two_part_slider_and_segmentation_figures(self) -> None:
+        import re
+        exp_dir = REPO_ROOT / "explorer"
+        if str(exp_dir) not in sys.path:
+            sys.path.insert(0, str(exp_dir))
+        import app as exp_app  # noqa: E402
+
+        html = (exp_dir / "index.html").read_text(encoding="utf-8")
+        # Top half: traditional sliding-window Heartbeat CBM with slider + live concepts
+        for marker in ('id="part-traditional-cbm"', 'id="window-slider"', 'id="slider-concept-strip"', 'id="pipeline-section"'):
+            self.assertIn(marker, html)
+        # Bottom half: per-timestamp segmentation CBM/CEM + visualization figures gallery & lightbox
+        for marker in ('id="part-dense-seg"', 'id="act-segment"', 'id="dense-seg-section"', 'id="figures-section"', 'id="seg-figures-gallery"', 'id="figure-lightbox"'):
+            self.assertIn(marker, html)
+        self.assertLess(html.index('id="part-traditional-cbm"'), html.index('id="part-dense-seg"'))
+        self.assertLess(html.index('id="window-slider"'), html.index('id="part-dense-seg"'))
+        self.assertLess(html.index('id="part-dense-seg"'), html.index('id="seg-figures-gallery"'))
+
+        # Verify FastAPI mounts /assets and all referenced figure images exist
+        mount_paths = {getattr(r, "path", "") for r in exp_app.app.routes}
+        self.assertIn("/assets", mount_paths)
+        asset_srcs = re.findall(r'src="/assets/([^"]+)"', html)
+        self.assertGreaterEqual(len(asset_srcs), 4)
+        for fname in asset_srcs:
+            self.assertTrue((REPO_ROOT / "assets" / fname).is_file(), f"Missing asset {fname}")
+
+        # Verify static Vercel HTML rewrites /assets/ -> ./assets/ and bundles all images
+        v_html = (exp_dir / "vercel" / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn('src="/assets/', v_html)
+        v_srcs = re.findall(r'src="\./assets/([^"]+)"', v_html)
+        self.assertEqual(set(v_srcs), set(asset_srcs))
+        for fname in v_srcs:
+            self.assertTrue((exp_dir / "vercel" / "assets" / fname).is_file(), f"Missing vercel asset {fname}")
+
+    def test_dense_concept_simplex_and_mutual_exclusivity_constraints(self) -> None:
+        from dense_seg import (
+            DenseSoftSegCBM,
+            DenseSoftSegCEM,
+            DenseSoftSegLoss,
+            WAVE6_NAMES,
+            _apply_dense_intervention,
+            compute_mutual_exclusivity_loss,
+            compute_mutual_exclusivity_metrics,
+        )
+
+        torch.manual_seed(7)
+        B, K, T = 2, 6, 40
+        x = torch.randn(B, 12, T)
+        seg = torch.softmax(torch.randn(B, K, T) * 2.5, dim=1)
+        y = torch.randint(0, 2, (B, 5)).float()
+
+        # 1. Simplex constraint & temperature sharpening on both DenseSoftSegCBM & DenseSoftSegCEM
+        for cls in (DenseSoftSegCBM, DenseSoftSegCEM):
+            m_std = cls(in_channels=12, base_channels=16, num_concepts=K, concept_temperature=1.0).eval()
+            m_sharp = cls(in_channels=12, base_channels=16, num_concepts=K, concept_temperature=0.5).eval()
+            m_sharp.load_state_dict(m_std.state_dict())  # verifies 100% state_dict compatibility
+
+            out_std = m_std(x)
+            out_sharp = m_sharp(x)
+            for out in (out_std, out_sharp):
+                p = out["concept_probs"]
+                self.assertTrue(torch.all(p >= 0.0) and torch.all(p <= 1.0))
+                self.assertTrue(torch.allclose(p.sum(dim=1), torch.ones(B, T), atol=1e-5))
+
+            m_std_aud = compute_mutual_exclusivity_metrics(out_std["concept_probs"], "wave6")
+            m_sharp_aud = compute_mutual_exclusivity_metrics(out_sharp["concept_probs"], "wave6")
+            self.assertLess(m_std_aud["seg/simplex_max_err"], 1e-5)
+            self.assertLessEqual(m_sharp_aud["seg/mutex_coactivation"], m_std_aud["seg/mutex_coactivation"] + 1e-6)
+
+            # 2. Single-channel HARD force (P=1.0) MUST zero all 5 mutually exclusive concepts
+            il = torch.zeros(B, K, T)
+            im = torch.zeros(B, K, T)
+            il[:, 0, 5:15] = 1.0
+            im[:, 0, 5:15] = 1.0
+            forced = m_std.intervene(x, il, im)["concept_probs"]
+            self.assertTrue(torch.allclose(forced[:, 0, 5:15], torch.ones(B, 10), atol=1e-6))
+            self.assertTrue(torch.allclose(forced[:, 1:, 5:15], torch.zeros(B, K - 1, 10), atol=1e-6))
+            self.assertTrue(torch.allclose(forced.sum(dim=1), torch.ones(B, T), atol=1e-5))
+
+            # 3. Single-channel PARTIAL intervention (P=0.7) keeps P=0.7 and redistributes 0.3 over other concepts
+            il_p = torch.zeros(B, K, T)
+            im_p = torch.zeros(B, K, T)
+            il_p[:, 0, 15:25] = 0.7
+            im_p[:, 0, 15:25] = 1.0
+            part = m_std.intervene(x, il_p, im_p)["concept_probs"]
+            self.assertTrue(torch.allclose(part[:, 0, 15:25], torch.full((B, 10), 0.7), atol=1e-5))
+            self.assertTrue(torch.allclose(part[:, 1:, 15:25].sum(dim=1), torch.full((B, 10), 0.3), atol=1e-5))
+            self.assertTrue(torch.allclose(part.sum(dim=1), torch.ones(B, T), atol=1e-5))
+
+            # 4. Single-channel ABLATION (QRS=0.0) zeroes QRS and preserves simplex
+            il_a = torch.zeros(B, K, T)
+            im_a = torch.zeros(B, K, T)
+            im_a[:, 2, 25:35] = 1.0
+            abl = m_std.intervene(x, il_a, im_a)["concept_probs"]
+            self.assertTrue(torch.allclose(abl[:, 2, 25:35], torch.zeros(B, 10), atol=1e-6))
+            self.assertTrue(torch.allclose(abl.sum(dim=1), torch.ones(B, T), atol=1e-5))
+
+        # 5. Fallback to baseline TP when ablating the only active (1.0) wave
+        c_only_qrs = torch.zeros(1, K, 4)
+        c_only_qrs[:, 2, :] = 1.0
+        lv_dummy = torch.zeros(1, K, 4)
+        im_qrs = torch.zeros(1, K, 4)
+        im_qrs[:, 2, :] = 1.0
+        p_fb, _ = _apply_dense_intervention(c_only_qrs, lv_dummy, torch.zeros_like(c_only_qrs), im_qrs)
+        self.assertTrue(torch.allclose(p_fb[:, 2, :], torch.zeros(1, 4), atol=1e-6))
+        self.assertTrue(torch.allclose(p_fb[:, 5, :], torch.ones(1, 4), atol=1e-6))
+
+        # 6. Differentiable mutual-exclusivity & disjoint-wave loss
+        p_onehot = torch.zeros(1, K, 4)
+        p_onehot[:, 0, :] = 1.0
+        p_disjoint = torch.zeros(1, K, 4)
+        p_disjoint[:, 0, :] = 0.5  # P
+        p_disjoint[:, 2, :] = 0.5  # QRS (physiologically disjoint with P)
+        self.assertAlmostEqual(float(compute_mutual_exclusivity_loss(p_onehot).item()), 0.0, places=6)
+        self.assertGreater(float(compute_mutual_exclusivity_loss(p_disjoint).item()), 0.5)
+
+        m_train = DenseSoftSegCEM(in_channels=12, base_channels=16, num_concepts=K).train()
+        crit = DenseSoftSegLoss(lambda_mutex=0.1, lambda_disjoint=0.2, concept_mode="wave6")
+        out_tr = m_train(x, concept_targets=seg)
+        losses = crit(out_tr, seg, y)
+        self.assertIn("seg_mutex", losses)
+        self.assertGreaterEqual(float(losses["seg_mutex"].item()), 0.0)
+        losses["total"].backward()
+
+    def test_dense_background_blank_concept_and_aliases(self) -> None:
+        from dense_seg import (
+            BACKGROUND_CONCEPT_IDX,
+            BACKGROUND_CONCEPT_NAME,
+            WAVE6_DISPLAY_LABELS,
+            WAVE6_NAMES,
+            get_dense_concept_names,
+            resolve_background_concept_idx,
+            resolve_dense_concept_name,
+        )
+
+        self.assertEqual(BACKGROUND_CONCEPT_NAME, "TP")
+        self.assertEqual(BACKGROUND_CONCEPT_IDX, 5)
+        self.assertEqual(WAVE6_NAMES[BACKGROUND_CONCEPT_IDX], "TP")
+        self.assertIn("Blank", WAVE6_DISPLAY_LABELS["TP"])
+
+        fid24 = get_dense_concept_names("fiducial24")
+        self.assertEqual(resolve_background_concept_idx(WAVE6_NAMES), 5)
+        self.assertEqual(resolve_background_concept_idx(fid24), 23)
+        for alias in ("TP", "tp", "BG", "background", "blank", "baseline", "isoelectric"):
+            self.assertEqual(resolve_dense_concept_name(alias, WAVE6_NAMES), "TP")
+            self.assertEqual(resolve_dense_concept_name(alias, fid24), "tp")
+
+        exp_dir = REPO_ROOT / "explorer"
+        if str(exp_dir) not in sys.path:
+            sys.path.insert(0, str(exp_dir))
+        import app as exp_app  # noqa: E402
+
+        # Verify Explorer HTML + Vercel HTML expose Blank/BG (TP) toggle and labels
+        for p in (exp_dir / "index.html", exp_dir / "vercel" / "index.html"):
+            h = p.read_text(encoding="utf-8")
+            self.assertIn('id="seg-show-bg"', h)
+            self.assertIn("Blank/BG", h)
+        js = (exp_dir / "static" / "main.js").read_text(encoding="utf-8")
+        self.assertIn("TP (Blank/BG)", js)
+        self.assertIn("TP (BG)", js)
+
+        # Verify dense_infer accepts "blank" / "BG" aliases cleanly and enforces strict mutual exclusivity
+        dres = exp_app.dense_infer(
+            exp_app.DenseInferRequest(
+                ecg_id="9", dataset="ptbxl", model_id="dense_cem_s42",
+                intervene_mode="force", intervene_concepts=["blank"],
+            )
+        )
+        self.assertIn("concept_display_labels", dres)
+        self.assertIn("Blank", dres["concept_display_labels"]["TP"])
+        self.assertTrue(all(v == 1.0 for v in dres["concept_probs"]["TP"]))
+        for w in ("P", "PQ", "QRS", "ST", "T"):
+            self.assertTrue(all(v == 0.0 for v in dres["concept_probs"][w]))
+
+    def test_dense_linear_task_head_ablation(self) -> None:
+        from dense_seg import (
+            DenseLinearCEMTaskHead,
+            DenseLinearLatentTaskHead,
+            DenseLinearMaskTaskHead,
+            DenseMaskTaskHead,
+            build_dense_model,
+        )
+
+        x = torch.randn(2, 12, 128)
+        il = torch.zeros(2, 6, 128)
+        il[:, 2, :] = 1.0
+        im = torch.zeros(2, 6, 128)
+        im[:, 2, :20] = 1.0
+
+        for mtype, expected_cls in (
+            ("dense_cbm", DenseLinearMaskTaskHead),
+            ("dense_cem", DenseLinearCEMTaskHead),
+            ("dense_multitask", DenseLinearLatentTaskHead),
+            ("dense_blackbox", DenseLinearLatentTaskHead),
+        ):
+            cfg = {"model": {"type": mtype, "base_channels": 16, "num_concepts": 6, "emb_size": 8, "task_head": "linear"}}
+            m = build_dense_model(cfg).eval()
+            self.assertIsInstance(m.task_head, expected_cls)
+            # Strictly a single nn.Linear module with zero Conv1d / non-linear activations inside task_head
+            submods = [mod for mod in m.task_head.modules() if mod is not m.task_head]
+            self.assertEqual(len(submods), 1)
+            self.assertIsInstance(submods[0], torch.nn.Linear)
+
+            out = m(x)
+            self.assertEqual(out["task_logits"].shape, (2, 5))
+            unc = m.predict_with_uncertainty(x, n_mc_epistemic=3, n_mc_aleatoric=4, use_bf16=False)
+            self.assertEqual(unc["task_probs_mean"].shape, (2, 5))
+            if mtype in ("dense_cbm", "dense_cem"):
+                io = m.intervene(x, il, im)
+                self.assertEqual(io["task_logits"].shape, (2, 5))
+
+        # Default task_head preserves non-linear DenseMaskTaskHead
+        m_def = build_dense_model({"model": {"type": "dense_cbm", "base_channels": 16}}).eval()
+        self.assertIsInstance(m_def.task_head, DenseMaskTaskHead)
+
+    def test_revision_bug_regressions_temp_loss_uncertainty_and_multiforce(self) -> None:
+        from dense_seg import DenseSoftSegCBM, DenseSoftSegCEM, DenseSoftSegLoss
+
+        # 1. DenseSoftSegLoss scales CE logits by concept_temperature
+        logits = torch.tensor([[[2.0, -1.0], [0.5, 1.5], [-1.0, 0.2]]])  # (1, 3, 2)
+        seg_tgt = torch.tensor([[[0.8, 0.1], [0.15, 0.7], [0.05, 0.2]]])
+        out = {
+            "task_logits": torch.zeros(1, 5),
+            "concept_logits": logits,
+            "concept_probs": torch.softmax(logits / 0.5, dim=1),
+            "concept_log_vars": torch.zeros_like(logits),
+        }
+        crit_t1 = DenseSoftSegLoss(use_heteroscedastic=False, lambda_mutex=0.0, lambda_disjoint=0.0, concept_temperature=1.0)
+        crit_t05 = DenseSoftSegLoss(use_heteroscedastic=False, lambda_mutex=0.0, lambda_disjoint=0.0, concept_temperature=0.5)
+        l1 = crit_t1(out, seg_tgt, torch.zeros(1, 5))["seg_ce"].item()
+        l05 = crit_t05(out, seg_tgt, torch.zeros(1, 5))["seg_ce"].item()
+        self.assertNotAlmostEqual(l1, l05, places=3)
+        expected_ce = float(-(seg_tgt * torch.log_softmax(logits / 0.5, dim=1)).sum(dim=1).mean().item())
+        self.assertAlmostEqual(l05, expected_ce, places=5)
+
+        # 2. predict_with_uncertainty accepts 2D (B, T) mask, zeros all channels on hard force,
+        #    and zeroes ablated channel aleatoric std while keeping unmasked variance valid
+        x = torch.randn(1, 12, 64)
+        il_force = torch.zeros(1, 6, 64)
+        il_force[:, 2, :] = 1.0
+        im_2d = torch.ones(1, 64)
+
+        il_ablate = torch.zeros(1, 6, 64)
+        im_ablate = torch.zeros(1, 6, 64)
+        im_ablate[:, 3, :] = 1.0  # ablate ST -> 0
+
+        for m in (
+            DenseSoftSegCBM(in_channels=12, base_channels=16, num_concepts=6).eval(),
+            DenseSoftSegCEM(in_channels=12, base_channels=16, num_concepts=6, emb_size=8).eval(),
+        ):
+            u_force = m.predict_with_uncertainty(
+                x, n_mc_epistemic=3, n_mc_aleatoric=8,
+                intervene_labels=il_force, intervene_mask=im_2d, use_bf16=False,
+            )
+            self.assertEqual(float(u_force["concept_aleatoric"].max().item()), 0.0)
+            self.assertEqual(float(u_force["concept_epistemic"].max().item()), 0.0)
+
+            u_abl = m.predict_with_uncertainty(
+                x, n_mc_epistemic=3, n_mc_aleatoric=8,
+                intervene_labels=il_ablate, intervene_mask=im_ablate, use_bf16=False,
+            )
+            self.assertEqual(float(u_abl["concept_aleatoric"][:, 3, :].max().item()), 0.0)
+            self.assertGreater(float(u_abl["concept_aleatoric"][:, 2, :].max().item()), 0.0)
+
+        # 3. Explorer multi-concept force splits simplex evenly instead of dropping earlier concepts
+        exp_dir = REPO_ROOT / "explorer"
+        if str(exp_dir) not in sys.path:
+            sys.path.insert(0, str(exp_dir))
+        import app as exp_app  # noqa: E402
+
+        dres = exp_app.dense_infer(
+            exp_app.DenseInferRequest(
+                ecg_id="9", dataset="ptbxl", model_id="dense_cem_s42",
+                intervene_mode="force", intervene_concepts=["P", "QRS"],
+            )
+        )
+        self.assertTrue(all(abs(v - 0.5) < 1e-3 for v in dres["concept_probs"]["P"]))
+        self.assertTrue(all(abs(v - 0.5) < 1e-3 for v in dres["concept_probs"]["QRS"]))
+        for w in ("PQ", "ST", "T", "TP"):
+            self.assertTrue(all(v == 0.0 for v in dres["concept_probs"][w]))
+
+        # 4. DenseMultiTask.predict_with_uncertainty safely handles n_mc_aleatoric <= 0
+        from dense_seg import DenseMultiTask
+        mt = DenseMultiTask(in_channels=12, base_channels=16, num_concepts=6).eval()
+        u_mt = mt.predict_with_uncertainty(x, n_mc_epistemic=2, n_mc_aleatoric=0, use_bf16=False)
+        self.assertTrue(torch.isfinite(u_mt["concept_aleatoric"]).all())
+        self.assertEqual(float(u_mt["concept_aleatoric"].max().item()), 0.0)
+
+        # 5. Explorer _build_precalc_dense_entry handles multi-concept force/ablate and updates std_line
+        synthetic_precalc = {
+            "dense": {
+                "dense_cem_s42": {
+                    "model_type": "dense_cem",
+                    "has_seg": True,
+                    "supports_interventions": True,
+                    "concept_names": ["P", "PQ", "QRS", "ST", "T", "TP"],
+                    "concept_probs": {
+                        "P":   [0.4, 0.2],
+                        "PQ":  [0.1, 0.1],
+                        "QRS": [0.3, 0.4],
+                        "ST":  [0.1, 0.1],
+                        "T":   [0.05, 0.1],
+                        "TP":  [0.05, 0.1],
+                    },
+                    "concept_stds": {k: [0.06, 0.06] for k in ("P", "PQ", "QRS", "ST", "T", "TP")},
+                    "mean_std_timeline": [0.06, 0.06],
+                    "base_pathology": {"NORM": 0.5, "MI": 0.1, "STTC": 0.1, "CD": 0.1, "HYP": 0.1},
+                    "pathology_std":  {"NORM": 0.01, "MI": 0.01, "STTC": 0.01, "CD": 0.01, "HYP": 0.01},
+                    "interventions": {"force:P": {"NORM": 0.9}},
+                }
+            }
+        }
+        pf = exp_app._build_precalc_dense_entry(
+            synthetic_precalc, "dense_cem_s42", True, "force", ["P", "QRS"], None
+        )
+        self.assertEqual(pf["concept_probs"]["P"], [0.5, 0.5])
+        self.assertEqual(pf["concept_probs"]["QRS"], [0.5, 0.5])
+        self.assertEqual(pf["mean_std_timeline"], [0.0, 0.0])
+        self.assertEqual(pf["pathology"]["NORM"], 0.5)  # multi-concept skips single-concept shift
+
+        pa = exp_app._build_precalc_dense_entry(
+            synthetic_precalc, "dense_cem_s42", True, "ablate", ["P", "QRS"], None
+        )
+        self.assertEqual(pa["concept_probs"]["P"], [0.0, 0.0])
+        self.assertEqual(pa["concept_probs"]["QRS"], [0.0, 0.0])
+        for t_idx in (0, 1):
+            self.assertAlmostEqual(sum(pa["concept_probs"][k][t_idx] for k in pa["concept_names"]), 1.0, places=2)
+        self.assertEqual(pa["mean_std_timeline"], [0.04, 0.04])  # 4 remaining channels * 0.06 / 6
+
+        # 6. Helper regressions: NK2 multi-lead candidate scoring & Georgia family-key resolver
+        exp_dir = REPO_ROOT / "experiments"
+        if str(exp_dir) not in sys.path:
+            sys.path.insert(0, str(exp_dir))
+        import audit_nk2_failures as nk_aud  # noqa: E402
+        import plot_external_georgia as peg  # noqa: E402
+
+        self.assertGreater(
+            nk_aud._score_nk2_multilead_candidate(12, 12, 12, "II"),
+            nk_aud._score_nk2_multilead_candidate(40, 40, 40, "V5"),
+        )
+        self.assertEqual(peg._resolve_family_key({"dense_cem_s43": {}}, "dense_cem"), "dense_cem_s43")
+
 
 if __name__ == "__main__":
     unittest.main()

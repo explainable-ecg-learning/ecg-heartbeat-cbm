@@ -42,6 +42,18 @@ WAVE_COLORS = {
 }
 
 
+def _resolve_family_key(models_dict: dict, family: str) -> str:
+    """Resolve primary seed key (`<family>_s42`, or lowest `<family>_s*`, or `<family>`)."""
+    if f"{family}_s42" in models_dict:
+        return f"{family}_s42"
+    matches = sorted(k for k in models_dict if k.startswith(f"{family}_s"))
+    if matches:
+        return matches[0]
+    if family in models_dict:
+        return family
+    raise KeyError(f"No entry found for family {family!r} in {list(models_dict.keys())}")
+
+
 def main() -> None:
     eval_data = json.loads(EVAL_JSON.read_text())
     sc = np.load(SHOWCASE_NPZ)
@@ -175,10 +187,10 @@ def main() -> None:
     # Bottom-Left: PTB-XL (In-Domain) vs Georgia (OOD) NK2 F1 @ ±150ms
     s2 = eval_data["suite2_neurokit2_delineation"]["models"]
     model_specs = [
-        ("dense_cbm_detached_s42", "DenseCBM (Detached)", "#2d7a56"),
-        ("dense_cem_s42",          "DenseCEM",            "#b83b2a"),
-        ("dense_cbm_joint_s42",    "DenseCBM (Joint)",    "#7c5295"),
-        ("dense_multitask_s42",    "DenseMultiTask",      "#2b5b84"),
+        (_resolve_family_key(s2, "dense_cbm_detached"), "DenseCBM (Detached)", "#2d7a56"),
+        (_resolve_family_key(s2, "dense_cem"),          "DenseCEM",            "#b83b2a"),
+        (_resolve_family_key(s2, "dense_cbm_joint"),    "DenseCBM (Joint)",    "#7c5295"),
+        (_resolve_family_key(s2, "dense_multitask"),    "DenseMultiTask",      "#2b5b84"),
     ]
     groups = [
         ("PTB-XL QRS",  "ptbxl_fold10", "QRS"),
@@ -210,8 +222,9 @@ def main() -> None:
     ax_bl.legend(loc="lower center", bbox_to_anchor=(0.5, 1.005), ncol=2, frameon=False, fontsize=8.0, columnspacing=1.0)
 
     # Bottom-Right: Clinical interval median + IQR separation across 8,770 clean Georgia ECGs
-    cm_cbm = eval_data["suite1_full_clean_cohort"]["models"]["dense_cbm_detached_s42"]["segmentation"]["clinical_morphology"]
-    cm_cem = eval_data["suite1_full_clean_cohort"]["models"]["dense_cem_s42"]["segmentation"]["clinical_morphology"]
+    s1_models = eval_data["suite1_full_clean_cohort"]["models"]
+    cm_cbm = s1_models[_resolve_family_key(s1_models, "dense_cbm_detached")]["segmentation"]["clinical_morphology"]
+    cm_cem = s1_models[_resolve_family_key(s1_models, "dense_cem")]["segmentation"]["clinical_morphology"]
 
     cohorts = [
         ("QT: NSR\n(n=1,701)",   cm_cbm["lqt_vs_nsr_qt_ms"],   "neg", "#5f6c7b", None),

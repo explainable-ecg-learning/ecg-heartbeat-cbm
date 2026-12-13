@@ -182,6 +182,21 @@ def main() -> None:
             )
         lines.append("")
 
+        lines += [
+            "## 3a-ii. Per-Pathology 3-Seed Variance (PTB-XL Test Fold 10, `mean ± std`)",
+            "",
+            "| Model Family (n) | Macro AUROC | `NORM` | `MI` | `STTC` | `CD` | `HYP` |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+        for fam, st in summary["dense_multiseed"].items():
+            lines.append(
+                f"| `{fam}` (n={st['n_seeds']}) | {_ms(st, 'pathology/macro_auroc')} | "
+                f"{_ms(st, 'pathology/NORM/auroc')} | {_ms(st, 'pathology/MI/auroc')} | "
+                f"{_ms(st, 'pathology/STTC/auroc')} | {_ms(st, 'pathology/CD/auroc')} | "
+                f"{_ms(st, 'pathology/HYP/auroc')} |"
+            )
+        lines.append("")
+
     if summary["dense_models"]:
         lines += [
             "## 3b. Per-Timestamp Dense 1D U-Net — All Individual Runs & Ablations",
@@ -207,6 +222,34 @@ def main() -> None:
                 f"{_fmt(m.get('counterfactual/ablate_ST_task_shift'), 3)} |"
             )
         lines.append("")
+
+        linear_pairs = [
+            ("dense_cbm_detached_s42", "dense_cbm_detached_linear", "DenseCBM (Detached)"),
+            ("dense_cbm_joint_s42",    "dense_cbm_joint_linear",    "DenseCBM (Joint)"),
+            ("dense_cem_s42",          "dense_cem_linear",          "DenseCEM"),
+            ("dense_multitask_s42",    "dense_multitask_linear",    "DenseMultiTask"),
+        ]
+        if any(lin in summary["dense_models"] for _, lin, _ in linear_pairs):
+            lines += [
+                "## 3c. Linear vs. Non-Linear Dense Task Predictor Ablation (Seed 42)",
+                "",
+                "| Model Family | Non-Linear Head Path AUROC | Linear Head Path AUROC | Δ AUROC | Non-Linear Dice | Linear Dice |",
+                "|---|---:|---:|---:|---:|---:|",
+            ]
+            for nl_k, lin_k, disp in linear_pairs:
+                nl_m = summary["dense_models"].get(nl_k)
+                ln_m = summary["dense_models"].get(lin_k)
+                if not nl_m or not ln_m:
+                    continue
+                nl_a = nl_m.get("pathology/macro_auroc")
+                ln_a = ln_m.get("pathology/macro_auroc")
+                delta = (ln_a - nl_a) if (nl_a is not None and ln_a is not None) else None
+                d_str = f"{delta:+.4f}" if delta is not None else "—"
+                lines.append(
+                    f"| `{disp}` | {_fmt(nl_a)} | {_fmt(ln_a)} | {d_str} | "
+                    f"{_fmt(nl_m.get('seg/macro_hard_dice'))} | {_fmt(ln_m.get('seg/macro_hard_dice'))} |"
+                )
+            lines.append("")
 
     if summary["pathology_models"]:
         lines += [

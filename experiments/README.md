@@ -18,6 +18,8 @@ Trained checkpoints are saved under `models/`, and evaluation summaries/artifact
 | `run_all.sh` | Master orchestrator (`--only <suite>` or all) + result aggregation | All above | `summary.json`, `summary.md` |
 | `eval_external_georgia.py` | Zero-shot OOD evaluation of PTB-XL Dense CBM/CEM/baselines & Window CBM/CEM on Georgia 12-Lead ECG (`8,770` clean records) | Evaluates `dense_*_s42` & window `*_softseg*` | `external_georgia_eval.json` |
 | `plot_external_georgia.py` | Multi-panel zero-shot Georgia segmentation & clinical interval comparison figure (`assets/external_georgia_segmentation.png`) | — | — |
+| `audit_nk2_failures.py` | Fold-10 benchmark of all 4 NeuroKit2 methods (`dwt`/`cwt`/`peak`/`prominence`) vs. Dense CBM/CEM + `σ(t)` expert triage (`assets/nk2_failure_cases.png`) | Evaluates `dense_cbm_detached_s42`, `dense_cem_s42` | `nk2_failure_audit.json` |
+| `audit_ptbxl_noisy.py` | Full Fold-10 (`2,198` records) audit across quality tiers (`0_clean`..`3_severe_error`) & artifact subtypes vs. NeuroKit2 (`assets/ptbxl_noisy_comparison.png`) | Evaluates `dense_cbm_detached_s42`, `dense_cem_s42` | `ptbxl_noisy_audit.json` |
 | `collect_results.py` | Aggregates all existing metrics from `models/` into `results/summary.{json,md}` | — | `summary.json`, `summary.md` |
 
 ## Usage

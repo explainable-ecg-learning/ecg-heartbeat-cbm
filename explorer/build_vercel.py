@@ -490,7 +490,7 @@ def main() -> None:
 
     if VERCEL_DIR.exists():
         # Preserve vercel.json / README.md if re-running, rebuild assets & data cleanly
-        for sub in ("static", "data"):
+        for sub in ("static", "data", "assets"):
             if (VERCEL_DIR / sub).exists():
                 shutil.rmtree(VERCEL_DIR / sub)
     REC_OUT.mkdir(parents=True, exist_ok=True)
@@ -670,8 +670,11 @@ def main() -> None:
     ext_payload = exp_app.get_external_benchmark()
     ext_bench_file.write_text(json.dumps(ext_payload, separators=(",", ":"), allow_nan=False))
 
-    # 5. Copy static assets & rewrite index.html cleanly for static Vercel serving
+    # 5. Copy static assets & visualization figures, then rewrite index.html cleanly for static Vercel serving
     shutil.copytree(EXPLORER_DIR / "static", VERCEL_DIR / "static")
+    assets_src = REPO_ROOT / "assets"
+    if assets_src.is_dir():
+        shutil.copytree(assets_src, VERCEL_DIR / "assets", dirs_exist_ok=True)
     html = (EXPLORER_DIR / "index.html").read_text()
     preload_tags = (
         '<link rel="preload" href="./data/manifest.json" as="fetch" crossorigin="anonymous" />\n  '
@@ -682,6 +685,8 @@ def main() -> None:
         preload_tags + '<link rel="stylesheet" href="./static/style.css"',
     )
     html = html.replace('href="/static/style.css"', 'href="./static/style.css"')
+    html = html.replace('src="/assets/', 'src="./assets/')
+    html = html.replace('href="/assets/', 'href="./assets/')
     analytics_tags = (
         '  <script>\n'
         '    window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };\n'
