@@ -635,19 +635,26 @@ class TestECGModelsAndPipeline(unittest.TestCase):
         import app as exp_app  # noqa: E402
 
         html = (exp_dir / "index.html").read_text(encoding="utf-8")
-        # Top Part I (Primary Storyline): Dense Soft-Segmentation + NeuroKit2 vs. Learned CBM/CEM
+        # Visual Introduction (Act 00: Clinical ECG, CBM vs. CEM, Gap & RQ1-RQ4)
+        for marker in (
+            'id="act-intro"', 'id="intro-tabs"', 'data-intro-panel="clinical"',
+            'data-intro-panel="cbm-cem"', 'data-intro-panel="gap-rqs"',
+        ):
+            self.assertIn(marker, html)
+        # Stage 1 (Founding Task): Window-level Heartbeat Completeness CBM/CEM & Slider
+        for marker in ('id="part-traditional-cbm"', 'id="signal-section"', 'id="window-slider"', 'id="slider-concept-strip"', 'id="pipeline-section"'):
+            self.assertIn(marker, html)
+        # Stage 2 (Primary Paradigm): 10 ms Dense Soft-Segmentation + Pathology + vs. NeuroKit2
         for marker in (
             'id="part-dense-seg"', 'id="act-segment"', 'id="dense-seg-section"',
             'id="act-nk2"', 'id="nk2-audit-table"', 'id="seg-show-nk2"',
             'id="figures-section"', 'id="seg-figures-gallery"', 'id="figure-lightbox"',
         ):
             self.assertIn(marker, html)
-        # Bottom Part II (Secondary Comparison Baseline): Sliding-window Heartbeat CBM/Heatmap
-        for marker in ('id="part-traditional-cbm"', 'id="signal-section"', 'id="window-slider"', 'id="slider-concept-strip"', 'id="pipeline-section"'):
-            self.assertIn(marker, html)
+        self.assertLess(html.index('id="act-intro"'), html.index('id="part-traditional-cbm"'))
+        self.assertLess(html.index('id="part-traditional-cbm"'), html.index('id="part-dense-seg"'))
+        self.assertLess(html.index('id="window-slider"'), html.index('id="act-segment"'))
         self.assertLess(html.index('id="part-dense-seg"'), html.index('id="act-nk2"'))
-        self.assertLess(html.index('id="act-nk2"'), html.index('id="part-traditional-cbm"'))
-        self.assertLess(html.index('id="act-segment"'), html.index('id="window-slider"'))
 
         # Verify GET /nk2-audits serves both fold-10 audits cleanly
         nk2_res = exp_app.get_nk2_audits()

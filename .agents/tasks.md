@@ -1,9 +1,9 @@
 # Tasks: ECG Heartbeat CBM, CEM & Per-Timestamp Soft-Segmentation
 
-- **Spec**: [`spec.md`](spec.md) (`v0.7`)
+- **Spec**: [`spec.md`](spec.md) (`v0.10`)
 - **Evidence**: [`evidence.md`](evidence.md)
 - **Rules**: [`AGENTS.md`](AGENTS.md)
-- **Updated**: `2026-12-13`
+- **Updated**: `2026-12-16`
 
 ## Status Summary
 
@@ -26,6 +26,14 @@
 | `T15` | Update & execute `cbm_inference.ipynb` to align with `v0.6` Segmentation-first suite | `done` | `T11`, `T13`, `T14` |
 | `T16` | Fix first-pass revision bugs (`#1`–`#10`) and run second-pass Codex audit | `done` | `T15` |
 | `T17` | Realign Explorer UI/API/Vercel to Segmentation-first & NeuroKit2 vs. CBM/CEM storyline | `done` | `T16` |
+| `T18` | Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`) | `done` | `T17` |
+| `T19` | Export 16:9 widescreen 15-page PDF presentation for xAI (`docs/xai_presentation.pdf`) | `done` | `T18` |
+| `T20` | Streamline xAI HTML & PDF presentations to a 10-slide figure-first pitch deck | `done` | `T19` |
+| `T21` | Add visual paper-style Introduction & Motivation slides to xAI pitch decks (12 slides/pages) | `done` | `T20` |
+| `T22` | Remodel full 12-slide xAI HTML & PDF pitch decks into a cohesive paper-intro-to-conclusion flow | `done` | `T21` |
+| `T23` | Re-anchor xAI HTML & PDF pitch decks on the two-stage Heartbeat Completeness -> Dense Seg + Pathology story (13 slides/pages, all 8 PNGs) | `done` | `T22` |
+| `T24` | Add visual CBM vs. CEM comparison slide (Slide 4) to xAI HTML & PDF pitch decks (14 slides/pages) | `done` | `T23` |
+| `T25` | Remodel Interactive Web Explorer & Vercel bundle to mirror the two-stage xAI presentation (Intro + CBM vs. CEM + Stage 1 → Stage 2) | `done` | `T24` |
 
 ---
 
@@ -35,6 +43,20 @@
 - **Files**: `tests/test_pipeline.py`, `src/models.py`, `src/losses.py`, `src/evaluate.py`, `src/dense_seg.py`, `src/pathology.py`, `src/external_data.py`, `explorer/app.py`, `explorer/build_vercel.py`, `explorer/convert_numpy.py`
 - **Done when**: Every unit and integration test in `tests/test_pipeline.py` passes with exit code `0` under `.venv_new` (matching `AC-1`), and the exact test count and runtime are recorded in `evidence.md`.
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
+
+## T18: Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`)
+- **Status**: `done`
+- **Depends on**: `T17`
+- **Files**: `docs/xai_presentation.html`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Self-contained 15-slide HTML deck (`docs/xai_presentation.html`) embeds all 8 `assets/*.png` figures via base64 data URIs, covers all 5 xAI research questions + 4-axis robustness + predictor ablations with verified repository numbers, includes keyboard/overview/notes/lightbox/Print-to-PDF support, passes structural HTML checks, and `README.md` is updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; h=Path('docs/xai_presentation.html').read_text(); assert h.count('<section class=\"slide')==15 and 'data:image/png;base64,' in h and 'src=\"assets/' not in h"`
+
+## T19: Export 16:9 widescreen 15-page PDF presentation for xAI (`docs/xai_presentation.pdf`)
+- **Status**: `done`
+- **Depends on**: `T18`
+- **Files**: `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Native 16:9 widescreen 15-page PDF (`docs/xai_presentation.pdf`) mirrors the xAI storyline + all 8 PNG figures cleanly without clipping or overlap (verified via preview PNGs & PDF page check), and `README.md` / `.agents/` are updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; b=Path('docs/xai_presentation.pdf').read_bytes(); import re; n=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert b.startswith(b'%PDF-') and n==15, n"`
 
 ## T2: Verify experiment orchestrator dry-run & result aggregation
 - **Status**: `blocked`
@@ -85,12 +107,40 @@
 - **Done when**: `DenseSoftSegCBM`, `DenseSoftSegCEM`, `_apply_dense_intervention`, `DenseSoftSegLoss`, and `evaluate_dense` enforce and evaluate per-timestamp probability-simplex & mutual-exclusivity constraints (including exact single-channel/partial/ablation intervention projection, excess Gini + disjoint-wave regularization, and checkpoint compatibility) with all tests in `tests/test_pipeline.py` passing (`AC-8`).
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
 
+## T18: Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`)
+- **Status**: `done`
+- **Depends on**: `T17`
+- **Files**: `docs/xai_presentation.html`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Self-contained 15-slide HTML deck (`docs/xai_presentation.html`) embeds all 8 `assets/*.png` figures via base64 data URIs, covers all 5 xAI research questions + 4-axis robustness + predictor ablations with verified repository numbers, includes keyboard/overview/notes/lightbox/Print-to-PDF support, passes structural HTML checks, and `README.md` is updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; h=Path('docs/xai_presentation.html').read_text(); assert h.count('<section class=\"slide')==15 and 'data:image/png;base64,' in h and 'src=\"assets/' not in h"`
+
+## T19: Export 16:9 widescreen 15-page PDF presentation for xAI (`docs/xai_presentation.pdf`)
+- **Status**: `done`
+- **Depends on**: `T18`
+- **Files**: `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Native 16:9 widescreen 15-page PDF (`docs/xai_presentation.pdf`) mirrors the xAI storyline + all 8 PNG figures cleanly without clipping or overlap (verified via preview PNGs & PDF page check), and `README.md` / `.agents/` are updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; b=Path('docs/xai_presentation.pdf').read_bytes(); import re; n=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert b.startswith(b'%PDF-') and n==15, n"`
+
 ## T9: Expose inter-beat Blank/Background concept (`TP (Blank / BG)`) in dense seg & Explorer
 - **Status**: `done`
 - **Depends on**: `T6`, `T8`
 - **Files**: `src/dense_seg.py`, `explorer/app.py`, `explorer/index.html`, `explorer/static/main.js`, `explorer/vercel/index.html`, `explorer/vercel/static/main.js`, `tests/test_pipeline.py`
 - **Done when**: `TP (Blank / BG)` is explicitly modeled, alias-resolved (`"BG"`/`"BACKGROUND"`/`"BLANK"` → `"TP"`/`"tp"`), audited in counterfactual shifts, and rendered with curve, shading, hover `Σ=1.00` readout, `#seg-show-bg` toggle, and labeled intervention pill in both live and static Vercel Explorer, with all tests passing (`AC-9`).
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
+
+## T18: Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`)
+- **Status**: `done`
+- **Depends on**: `T17`
+- **Files**: `docs/xai_presentation.html`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Self-contained 15-slide HTML deck (`docs/xai_presentation.html`) embeds all 8 `assets/*.png` figures via base64 data URIs, covers all 5 xAI research questions + 4-axis robustness + predictor ablations with verified repository numbers, includes keyboard/overview/notes/lightbox/Print-to-PDF support, passes structural HTML checks, and `README.md` is updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; h=Path('docs/xai_presentation.html').read_text(); assert h.count('<section class=\"slide')==15 and 'data:image/png;base64,' in h and 'src=\"assets/' not in h"`
+
+## T19: Export 16:9 widescreen 15-page PDF presentation for xAI (`docs/xai_presentation.pdf`)
+- **Status**: `done`
+- **Depends on**: `T18`
+- **Files**: `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Native 16:9 widescreen 15-page PDF (`docs/xai_presentation.pdf`) mirrors the xAI storyline + all 8 PNG figures cleanly without clipping or overlap (verified via preview PNGs & PDF page check), and `README.md` / `.agents/` are updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; b=Path('docs/xai_presentation.pdf').read_bytes(); import re; n=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert b.startswith(b'%PDF-') and n==15, n"`
 
 ## T10: Surface 3-seed per-pathology variance (PTB-XL `summary.md` & Georgia OOD)
 - **Status**: `done`
@@ -141,6 +191,13 @@
 - **Done when**: All bugs `#1`–`#10` are fixed with unit tests, audits + Vercel bundle + `cbm_inference.ipynb` are regenerated cleanly, second-pass Codex review checks pass (RFC-8259 JSON, resource cleanup, cross-file consistency, full `tests/test_pipeline.py` green), and results are recorded in `evidence.md`.
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
 
+## T18: Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`)
+- **Status**: `done`
+- **Depends on**: `T17`
+- **Files**: `docs/xai_presentation.html`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Self-contained 15-slide HTML deck (`docs/xai_presentation.html`) embeds all 8 `assets/*.png` figures via base64 data URIs, covers all 5 xAI research questions + 4-axis robustness + predictor ablations with verified repository numbers, includes keyboard/overview/notes/lightbox/Print-to-PDF support, passes structural HTML checks, and `README.md` is updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; h=Path('docs/xai_presentation.html').read_text(); assert h.count('<section class=\"slide')==15 and 'data:image/png;base64,' in h and 'src=\"assets/' not in h"`
+
 ## T17: Realign Explorer UI/API/Vercel to Segmentation-first & NeuroKit2 vs. CBM/CEM storyline
 - **Status**: `done`
 - **Depends on**: `T16`
@@ -148,7 +205,61 @@
 - **Done when**: Explorer Part I (Top) leads with Dense Soft-Segmentation (`100 Hz`), Pathology interventions, and dedicated `Why Learned 12-Lead CBM/CEM Beats NeuroKit2` comparison (`GET /nk2-audits`, live `#seg-show-nk2` DWT peak/failure overlay, failure showcases `#3582, #18916, #8263, #38`, and 8-figure gallery), Part II (Bottom) presents the Sliding-Window Heatmap (`500 Hz`) as the secondary comparison baseline, `explorer/vercel/` is rebuilt with parity OK, `README.md` Section 4 is synced, and `tests/test_pipeline.py` passes cleanly (`AC-6`, `AC-7`).
 - **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
 
----
+## T18: Build self-contained 15-slide HTML conference presentation for xAI (`docs/xai_presentation.html`)
+- **Status**: `done`
+- **Depends on**: `T17`
+- **Files**: `docs/xai_presentation.html`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Self-contained 15-slide HTML deck (`docs/xai_presentation.html`) embeds all 8 `assets/*.png` figures via base64 data URIs, covers all 5 xAI research questions + 4-axis robustness + predictor ablations with verified repository numbers, includes keyboard/overview/notes/lightbox/Print-to-PDF support, passes structural HTML checks, and `README.md` is updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; h=Path('docs/xai_presentation.html').read_text(); assert h.count('<section class=\"slide')==15 and 'data:image/png;base64,' in h and 'src=\"assets/' not in h"`
+
+## T19: Export 16:9 widescreen 15-page PDF presentation for xAI (`docs/xai_presentation.pdf`)
+- **Status**: `done`
+- **Depends on**: `T18`
+- **Files**: `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Native 16:9 widescreen 15-page PDF (`docs/xai_presentation.pdf`) mirrors the xAI storyline + all 8 PNG figures cleanly without clipping or overlap (verified via preview PNGs & PDF page check), and `README.md` / `.agents/` are updated.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; b=Path('docs/xai_presentation.pdf').read_bytes(); import re; n=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert b.startswith(b'%PDF-') and n==15, n"`
+
+## T20: Streamline xAI HTML & PDF presentations to a 10-slide figure-first pitch deck
+- **Status**: `done`
+- **Depends on**: `T19`
+- **Files**: `docs/xai_presentation.html`, `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Both `docs/xai_presentation.html` and `docs/xai_presentation.pdf` are refactored into a concise 10-slide figure-first pitch deck (no dense tables/paragraphs, large figures + headline highlights), visually verified across preview PNGs, and synced with `README.md` / `.agents/`.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; import re; h=Path('docs/xai_presentation.html').read_text(); b=Path('docs/xai_presentation.pdf').read_bytes(); npg=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert h.count('<section class=\"slide')==10 and h.count('data:image/png;base64,')==7 and npg==10, (h.count('<section class=\"slide'), h.count('data:image/png;base64,'), npg)"`
+
+## T21: Add visual paper-style Introduction & Motivation slides to xAI pitch decks (12 slides/pages)
+- **Status**: `done`
+- **Depends on**: `T20`
+- **Files**: `docs/xai_presentation.html`, `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Both `docs/xai_presentation.html` and `docs/xai_presentation.pdf` expand cleanly to 12 slides/pages by inserting two visual paper-style Introduction & Motivation slides after the Title slide (Slide 2 clinical ECG cycle diagram + Slide 3 post-hoc vs. ante-hoc motivation & Q1–Q3), visually verified via preview PNGs, and synced with `README.md` / `.agents/`.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; import re; h=Path('docs/xai_presentation.html').read_text(); b=Path('docs/xai_presentation.pdf').read_bytes(); npg=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert h.count('<section class=\"slide')==12 and h.count('data:image/png;base64,')==7 and b.startswith(b'%PDF-') and npg==12 and 'http' not in h, (h.count('<section class=\"slide'), npg)"`
+
+## T22: Remodel full 12-slide xAI HTML & PDF pitch decks into a cohesive paper-intro-to-conclusion flow
+- **Status**: `done`
+- **Depends on**: `T21`
+- **Files**: `docs/xai_presentation.html`, `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Slide 1 is redesigned as a spoiler-free visual Cover opening (`Raw ECG → Δ⁶ Simplex + σ(t) → Auditable Diagnosis`), Slides 2–4 form a unified, non-redundant paper Introduction (`Clinical Background`, `Motivation & Gap`, `RQ1–RQ4 Roadmap`), Slides 5–12 follow section-numbered Method → RQ1–RQ4 Results → HITL → Conclusion flow in both HTML and PDF, visually verified via preview PNGs, and synced with `README.md` / `.agents/`.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; import re; h=Path('docs/xai_presentation.html').read_text(); b=Path('docs/xai_presentation.pdf').read_bytes(); npg=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert h.count('<section class=\"slide')==12 and h.count('data:image/png;base64,')==7 and b.startswith(b'%PDF-') and npg==12 and 'http' not in h and 'slide-cover' in h and '01 · Introduction' in h, (h.count('<section class=\"slide'), npg)"`
+
+## T23: Re-anchor xAI HTML & PDF pitch decks on the two-stage Heartbeat Completeness -> Dense Seg + Pathology story (13 slides/pages, all 8 PNGs)
+- **Status**: `done`
+- **Depends on**: `T22`
+- **Files**: `docs/xai_presentation.html`, `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Both `docs/xai_presentation.html` and `docs/xai_presentation.pdf` accurately present the two-stage repository task progression — Stage 1 (`500 Hz` Window Heartbeat Completeness CBM/CEM with `window_cbm_vs_cem.png` + `window_interventions.png` & overlapping-wave structural ceiling) → Stage 2 (`100 Hz` Per-Timestamp `Δ⁶` Mutually Exclusive Wave Segmentation + `TP (Blank/BG)` + 5-Class Pathology downstream) across 13 slides/pages embedding all 8 repository PNGs cleanly, visually verified via preview PNGs, and synced with `README.md` / `.agents/`.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; import re; h=Path('docs/xai_presentation.html').read_text(); b=Path('docs/xai_presentation.pdf').read_bytes(); npg=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert h.count('<section class=\"slide')==13 and h.count('data:image/png;base64,')==8 and b.startswith(b'%PDF-') and npg==13 and 'http' not in h and 'Heartbeat Completeness' in h and 'slide-stage1-window' in h, (h.count('<section class=\"slide'), h.count('data:image/png;base64,'), npg)"`
+
+## T24: Add visual CBM vs. CEM comparison slide (Slide 4) to xAI HTML & PDF pitch decks (14 slides/pages)
+- **Status**: `done`
+- **Depends on**: `T23`
+- **Files**: `docs/xai_presentation.html`, `docs/xai_presentation.pdf`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Slide 4 (`slide-intro-cbm-cem`) visually contrasts Concept Bottleneck Models (scalar `p_k`, zero-leakage stop-grad) vs. Concept Embedding Models (`16-D` dual embeddings `c⁺_k, c⁻_k` mixed via `p_k (+RandInt)`) cleanly in both `docs/xai_presentation.html` (14 slides, 8 PNGs) and `docs/xai_presentation.pdf` (14 pages), verified via preview PNG inspection and synced with `README.md` / `.agents/`.
+- **Run**: `.venv_new/bin/python -c "from pathlib import Path; import re; h=Path('docs/xai_presentation.html').read_text(); b=Path('docs/xai_presentation.pdf').read_bytes(); npg=len(re.findall(rb'/Type\\s*/Page\\b(?!s)', b)); assert h.count('<section class=\"slide')==14 and h.count('data:image/png;base64,')==8 and b.startswith(b'%PDF-') and npg==14 and 'http' not in h and 'slide-intro-cbm-cem' in h, (h.count('<section class=\"slide'), h.count('data:image/png;base64,'), npg)"`
+
+## T25: Remodel Interactive Web Explorer & Vercel bundle to mirror the two-stage xAI presentation (Intro + CBM vs. CEM + Stage 1 → Stage 2)
+- **Status**: `done`
+- **Depends on**: `T24`
+- **Files**: `explorer/index.html`, `explorer/static/style.css`, `explorer/static/main.js`, `explorer/vercel/`, `tests/test_pipeline.py`, `README.md`, `.agents/spec.md`, `.agents/tasks.md`, `.agents/evidence.md`
+- **Done when**: Explorer UI mirrors the two-stage xAI presentation (`Hero SVG`, `Act 00` 3-tab Visual Intro including `Clinical ECG Cycle`, `CBM vs. CEM`, and `Gap & RQ1–RQ4`, `Stage 1` Window Heartbeat Completeness Acts 01–02 → `Stage 2` 10 ms Dense Wave Simplex + 5-Class Pathology & NeuroKit2 Advantage Acts 03–08, and 3-column Deployment Matrix), `explorer/vercel/` is rebuilt with parity & SHA-256 static/assets sync, `tests/test_pipeline.py` passes (`19/19`), and `README.md` / `.agents/` are synced.
+- **Run**: `.venv_new/bin/python -m unittest -v tests/test_pipeline.py`
 
 ## Not allowed
 

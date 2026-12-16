@@ -1180,12 +1180,30 @@ function updateDenseModelNote() {
   el.innerHTML = parts.join(" &nbsp;|&nbsp; ");
 }
 
+function activateIntroTab(tabKey) {
+  if (!tabKey) return;
+  document.querySelectorAll("#intro-tabs .tab-btn").forEach(b => {
+    b.classList.toggle("active", b.dataset.introTab === tabKey);
+  });
+  document.querySelectorAll("#act-intro .intro-tab-panel").forEach(p => {
+    p.classList.toggle("is-hidden", p.dataset.introPanel !== tabKey);
+  });
+}
+
 function setupQuestionNavigator() {
+  document.querySelectorAll("#intro-tabs .tab-btn").forEach(btn => {
+    btn.addEventListener("click", () => activateIntroTab(btn.dataset.introTab));
+  });
+
   document.querySelectorAll("[data-jump-act]").forEach(btn => {
     btn.addEventListener("click", async () => {
       const actSel = btn.dataset.jumpAct;
       const preset = btn.dataset.jumpPreset;
+      const introTab = btn.dataset.jumpIntroTab;
       const wantEp = btn.dataset.jumpEpistemic === "1";
+      if (introTab) {
+        activateIntroTab(introTab);
+      }
       if (wantEp) {
         const ep = document.getElementById("epistemic-chk");
         const qEp = document.getElementById("quick-epistemic-chk");
