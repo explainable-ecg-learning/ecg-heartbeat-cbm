@@ -210,11 +210,11 @@ pip install -r requirements.txt
 python -m unittest -v tests/test_pipeline.py
 ```
 
-Configure `data.data_dir` (containing `ptb-xl/`, `concepts.parquet`, and `ptbxl_segmentations_8bit.zip`) and default model paths in [config.yaml](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/config.yaml).
+Configure `data.data_dir` (containing `ptb-xl/`, `concepts.parquet`, and `ptbxl_segmentations_8bit.zip`) and default model paths in [config.yaml](config.yaml).
 
 ### 2. Re-running Experiments (`experiments/`) & Training
 
-All reproducible experiment suites live under [experiments/](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/experiments) — trained checkpoints are saved under [models/](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/models) and aggregated evaluation artifacts under [experiments/results/](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/experiments/results):
+All reproducible experiment suites live under [experiments/](experiments/) — trained checkpoints are saved under [models/](models/) and aggregated evaluation artifacts under [experiments/results/](experiments/results/):
 
 ```bash
 # Preview all experiment commands without executing
@@ -238,7 +238,7 @@ bash experiments/run_eval.sh  --run-dir models/cem_softseg --split test --interv
 
 ### 3. Inference Showcase Notebook
 
-Open [cbm_inference.ipynb](file:///nfs/data8/schlegel/git/ecg-heartbeat-cbm/cbm_inference.ipynb) for an executed, end-to-end visual walkthrough structured around the Segmentation-first storyline:
+Open [cbm_inference.ipynb](cbm_inference.ipynb) for an executed, end-to-end visual walkthrough structured around the Segmentation-first storyline:
 - **Section 1 — Benchmarks & Predictor Ablation**: 3-seed Fold-10 dense metrics, per-pathology variance (`NORM, MI, STTC, CD, HYP`), linear vs. non-linear dense task head ablation (`--task-head linear`), and secondary window-level baselines
 - **Section 2 — Primary Per-Timestamp Dense Soft-Segmentation (`100 Hz`)**: `DenseSoftSegCEM` vs. `DenseSoftSegCBM (Detached)` across all 6 simplex concepts including `TP (Blank / BG)`, aleatoric + epistemic boundary uncertainty `σ(t)`, clinical interval extraction (`PR / QRS / QT / HR`), and live mutually-exclusive interventions (`Apply GT Masks`, `Ablate ST → 0`, `Force TP (Blank/BG) → 1`)
 - **Section 3 — Dense Encoder vs. NeuroKit2 (`dwt`/`cwt`/`peak`/`prominence`) & Unclean/Noisy PTB-XL Robustness**: multi-method failure cases (`#3582`, `#18916`, `#8263`) and 2,198-record severity-tier comparison (`0_clean` → `3_severe_error`)
@@ -333,6 +333,17 @@ explorer/
 tests/
   test_pipeline.py       — Unit & smoke tests for CBM, CEM, Black-Box, Pathology & Dense Soft-Seg models
 ```
+
+---
+
+## Related Repositories
+
+| Repository | Focus | Explorer Port |
+|---|---|---|
+| [`explainable-ecg-learning/ecg-data-repo`](https://github.com/explainable-ecg-learning/ecg-data-repo) | Harmonized PTB-XL, Zenodo 7610236, Georgia, Chapman-Shaoxing & CODE-15% datasets and quality audits | — |
+| [`explainable-ecg-learning/ecg-heartbeat-cbm`](https://github.com/explainable-ecg-learning/ecg-heartbeat-cbm) *(this repo)* | Per-timestamp 100 Hz soft-segmentation & window heartbeat completeness CBM/CEM | `8040` |
+| [`explainable-ecg-learning/ecg-age-sex-cbm`](https://github.com/explainable-ecg-learning/ecg-age-sex-cbm) | 12-lead calibrated-mV ECG Age & Sex CBM/CEM (`100/500 Hz`, 38 concepts) | `8042` |
+| [`explainable-ecg-learning/ecg-conditions-cbm`](https://github.com/explainable-ecg-learning/ecg-conditions-cbm) | Multi-label cardiac conditions (`superdiagnostic`/`subdiagnostic`/`rhythm`) CBM/CEM (`100/500 Hz`, 12–87 concepts) | `8044` |
 
 ---
 

@@ -19,8 +19,8 @@ services:
       ECG_DELIN_CACHE_DIR: /app/delineation_cache
       ECG_DEFAULT_RUN: "${ECG_DEFAULT_RUN:-cem_softseg}"
     volumes:
-      - "${ECG_DATA_DIR:-/nfs/data8/schlegel/git/ecg-cbm/data}:/data:ro"
-      - "${ECG_GEORGIA_DIR:-/nfs/data8/schlegel/git/ecg-data-repo/georgia_ecg}:/georgia:ro"
+      - "${ECG_DATA_DIR:-../data}:/data:ro"
+      - "${ECG_GEORGIA_DIR:-../data/georgia_ecg}:/georgia:ro"
       - "../models:/app/models:ro"
       - "../checkpoints/dataset_cache/delineation:/app/delineation_cache:ro"
     restart: unless-stopped
